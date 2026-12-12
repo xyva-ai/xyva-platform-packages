@@ -68,13 +68,13 @@ describe('@xyva/platform client', () => {
       fetch: async (input) => {
         requests.push(String(input))
         return new Response(JSON.stringify({ workspaceId: 'ws_1', productId: 'device-farm', integrationId: 'qa-studio',
-          version: '1.0.0', capabilities: ['device.session.read'], state: 'active', grantedAt: '2026-10-03T00:00:00.000Z' }),
+          version: 'device-farm-v1', capabilities: ['device:discover'], state: 'active', grantedAt: '2026-10-03T00:00:00.000Z' }),
         { status: 200, headers: { 'content-type': 'application/json' } })
       },
     })
 
     await expect(client.getIntegrationGrant('ws_1', 'qa-studio')).resolves.toMatchObject({
-      productId: 'device-farm', capabilities: ['device.session.read'], state: 'active',
+      productId: 'device-farm', capabilities: ['device:discover'], state: 'active',
     })
     expect(requests).toEqual(['https://api.xyva.ai/v1/workspaces/ws_1/integrations/qa-studio'])
   })
