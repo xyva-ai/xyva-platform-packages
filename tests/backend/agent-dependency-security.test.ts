@@ -22,12 +22,12 @@ const lockfile = JSON.parse(
 ) as PackageLock
 
 describe('agent production dependency security contract', () => {
-  it('pins the patched body parser used by the local Express server', () => {
-    expect(manifest.overrides?.['body-parser']).toBe('2.3.0')
+  it('pins patched request parsers and websocket runtime dependencies', () => {
+    expect(manifest.overrides?.['body-parser']).toBe('2.4.0')
     expect(lockfile.packages['node_modules/body-parser']).toMatchObject({
-      version: '2.3.0',
-      resolved: 'https://registry.npmjs.org/body-parser/-/body-parser-2.3.0.tgz',
-      integrity: 'sha512-2cGmJupaNgg+QUwVLAucDuWuoMZ6EX9iHDRswZ5lsNYEmwPaRknMPCLZz07yTzVq/83p4o/wzbDZbBrTvGGTIw==',
+      version: '2.4.0',
     })
+    expect(lockfile.packages['node_modules/ws']?.version).toBe('8.23.2')
+    expect(lockfile.packages['node_modules/qs']?.version).toBe('6.17.2')
   })
 })

@@ -82,9 +82,10 @@ export class PlatformClient {
     return responseJson<IntegrationGrantV1>(await this.#fetch(new URL(`workspaces/${encodeURIComponent(workspaceId)}/integrations/${encodeURIComponent(integrationId)}`, this.#baseUrl).href, { headers: { accept: 'application/json' } }))
   }
 
-  public async getJob(jobId: string): Promise<PlatformJobV1> {
+  public async getJob(workspaceId: string, jobId: string): Promise<PlatformJobV1> {
+    assertIdentifier(workspaceId, 'workspaceId')
     assertIdentifier(jobId, 'jobId')
-    return responseJson<PlatformJobV1>(await this.#fetch(new URL(`jobs/${encodeURIComponent(jobId)}`, this.#baseUrl).href, { headers: { accept: 'application/json' } }))
+    return responseJson<PlatformJobV1>(await this.#fetch(new URL(`workspaces/${encodeURIComponent(workspaceId)}/jobs/${encodeURIComponent(jobId)}`, this.#baseUrl).href, { headers: { accept: 'application/json' } }))
   }
 
   public async startJob(request: StartPlatformJobRequestV1): Promise<PlatformJobV1> {

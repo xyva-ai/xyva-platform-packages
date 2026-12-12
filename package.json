@@ -21,7 +21,7 @@
     "verify:public": "npm run build:public && npm run typecheck:public && npm run test:public"
   },
   "overrides": {
-    "body-parser": "2.3.0"
+    "body-parser": "2.4.0"
   },
   "devDependencies": {
     "@types/node": "20.19.28",
