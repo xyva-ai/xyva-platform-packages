@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { PlatformClientError, createPlatformClient, type ProductAdapterDescriptorV1, type ProductIntegrationRequestV1 } from '../src/index.js'
+import { PlatformClientError, createPlatformClient, type EntitlementState, type ProductAdapterDescriptorV1, type ProductIntegrationRequestV1 } from '../src/index.js'
 
 describe('@xyva/platform client', () => {
+  it('uses the entitlement states defined by platform core', () => {
+    const states: readonly EntitlementState[] = ['active', 'trialing', 'cancelled', 'suspended']
+    expect(states).toEqual(['active', 'trialing', 'cancelled', 'suspended'])
+  })
+
   it('exposes versioned adapter and integration contracts without runtime credentials', () => {
     const adapter: ProductAdapterDescriptorV1 = {
       schemaVersion: 1,

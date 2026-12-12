@@ -1,5 +1,6 @@
 export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer'
-export type EntitlementState = 'active' | 'trialing' | 'suspended' | 'expired' | 'revoked'
+// Keep this union aligned with xyva-platform-core, the system of record.
+export type EntitlementState = 'active' | 'trialing' | 'cancelled' | 'suspended'
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
 
 /** Public, transport-safe descriptor for a registered product adapter. */
