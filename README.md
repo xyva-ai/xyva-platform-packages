@@ -33,21 +33,28 @@ review the selected scan preset before execution.
 
 ## Alpha packages
 
-The immutable Alpha chain was published in dependency order:
+The previously published Alpha packages are available at these immutable versions:
 
 ```sh
 npm install @xyva/contracts@0.1.0
 npm install @xyva/bridge-types@0.1.1
 npm install @xyva/bridge-browser@0.1.0
 npm install @xyva/agent@0.1.13
-npm install @xyva/platform@0.1.2
+```
+
+`@xyva/platform@0.1.3` is the current release candidate. Its workflow stages
+the package for human approval; it is not publicly installable until that
+approval is completed. After approval, install the exact candidate with:
+
+```sh
+npm install @xyva/platform@0.1.3
 ```
 
 The release workflow selected the `next` channel and never selected `latest`.
 For the two newly created package names, npm also exposes its required initial
 `latest` alias to the same sole version. Existing `latest` aliases for
 `@xyva/bridge-types` and `@xyva/agent` were not moved. Alpha consumers must use
-the exact versions above or explicitly select `next`.
+the exact published versions above or explicitly select `next`.
 
 ## Source verification
 
