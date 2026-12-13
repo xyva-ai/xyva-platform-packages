@@ -1,6 +1,6 @@
 {
   "name": "@xyva/bridge-browser",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Browser-only authenticated WebSocket transport for the XYVA bridge protocol.",
   "private": false,
   "license": "Apache-2.0",

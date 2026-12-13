@@ -33,22 +33,33 @@ review the selected scan preset before execution.
 
 ## Alpha packages
 
-The previously published Alpha packages are available at these immutable versions:
+The latest publicly published Alpha versions checked in the npm registry on
+2026-12-13 are available as immutable versions:
 
 ```sh
 npm install @xyva/contracts@0.1.0
 npm install @xyva/bridge-types@0.1.1
-npm install @xyva/bridge-browser@0.1.0
-npm install @xyva/agent@0.1.13
+npm install @xyva/bridge-browser@0.1.1
+npm install @xyva/agent@0.1.29
+npm install @xyva/platform@0.1.2
 ```
 
-`@xyva/platform@0.1.3` is the current release candidate. Its workflow stages
-the package for human approval; it is not publicly installable until that
-approval is completed. After approval, install the exact candidate with:
+Platform `0.1.2` remains the published version. When the protected release
+workflow is manually invoked, its chain directly
+publishes `@xyva/bridge-browser@0.1.2` and `@xyva/agent@0.1.30` to the `next`
+dist-tag, then stages Platform `0.1.3` for human approval. Platform `0.1.3` is
+not publicly installable until that approval is completed. This review did not
+invoke a release workflow. After the required release approvals, install
+the exact Platform candidate with:
 
 ```sh
 npm install @xyva/platform@0.1.3
 ```
+
+`@xyva/platform@0.1.3` includes breaking SDK API changes. Follow the
+[`@xyva/platform` migration guide](packages/platform/README.md#migration-from-012)
+and deploy the matching Foundation workspace-scoped read API before adopting
+the new client. The required Foundation candidate is PR #29 and is not deployed.
 
 The release workflow selected the `next` channel and never selected `latest`.
 For the two newly created package names, npm also exposes its required initial
