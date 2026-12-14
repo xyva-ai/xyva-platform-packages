@@ -4,8 +4,13 @@ import { PlatformClientError, createPlatformClient, type EntitlementState, type 
 
 describe('@xyva/platform client', () => {
   it('uses the entitlement states defined by platform core', () => {
-    const states: readonly EntitlementState[] = ['active', 'trialing', 'cancelled', 'suspended']
-    expect(states).toEqual(['active', 'trialing', 'cancelled', 'suspended'])
+    const allStates: Record<EntitlementState, true> = {
+      active: true,
+      trialing: true,
+      cancelled: true,
+      suspended: true,
+    }
+    expect(Object.keys(allStates).sort()).toEqual(['active', 'cancelled', 'suspended', 'trialing'])
   })
 
   it('exposes versioned adapter and integration contracts without runtime credentials', () => {
@@ -139,7 +144,7 @@ describe('@xyva/platform client', () => {
         calls.push({ url: String(input), init })
         return new Response(JSON.stringify({ job: {
           id: 'job_qa_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
-          capability: 'qa.validation.run', idempotencyKey: 'flow-run-01', correlationId: 'flow-run-01',
+          capability: 'qa.validation.run', idempotencyKey: 'qa-validation-01', correlationId: 'flow-run-01',
           state: 'queued', attempts: 0, maxAttempts: 3, createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
         } }), { status: 202, headers: { 'content-type': 'application/json' } })
       },

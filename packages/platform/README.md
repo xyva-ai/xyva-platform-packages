@@ -39,7 +39,11 @@ await platform.cancelJob(job.workspaceId, job.id)
 The matching Foundation service must expose the workspace-scoped GET routes
 and enforce membership, current product entitlement, and active integration
 grant/capability checks. This client package does not provide authorization or
-replace server-side checks. The Foundation change is available in
+replace server-side checks. Consumers must allow-list `active` and `trialing`
+as positive entitlement states, reject unknown or other states, and require
+`validUntil` to be absent or in the future. Capability access must come from an
+active integration grant's `capabilities`, never from workspace membership
+alone. The Foundation change is available in
 `xyva-ai/xyva-platform-core` PR #29 and remains an undeployed Draft candidate.
 
 ```ts
