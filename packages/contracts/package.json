@@ -1,6 +1,6 @@
 {
   "name": "@xyva/contracts",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Versioned public contracts for XYVA products.",
   "private": false,
   "license": "Apache-2.0",

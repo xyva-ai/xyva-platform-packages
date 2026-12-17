@@ -33,22 +33,29 @@ review the selected scan preset before execution.
 
 ## Alpha packages
 
-The latest publicly published Alpha versions checked in the npm registry on
-2026-12-13 are available as immutable versions:
+The current public Alpha versions checked in the npm registry on
+2026-12-17 are available as immutable versions:
 
 ```sh
-npm install @xyva/contracts@0.1.0
-npm install @xyva/bridge-types@0.1.1
+npm install @xyva/contracts@0.1.1
+npm install @xyva/bridge-types@0.1.2
 npm install @xyva/bridge-browser@0.1.1
-npm install @xyva/agent@0.1.29
+npm install @xyva/agent@0.1.28
 npm install @xyva/platform@0.1.2
 ```
 
-Platform `0.1.2` remains the published version. When the protected release
-workflow is manually invoked, its chain directly
-publishes `@xyva/bridge-browser@0.1.2` and `@xyva/agent@0.1.30` to the `next`
-dist-tag, then stages Platform `0.2.0` for human approval. Platform `0.2.0` is
-not publicly installable until that approval is completed. This review did not
+The registry currently tags `@xyva/agent@0.1.29` as `next`, while `0.1.28` is
+the latest stable release. The candidate `@xyva/agent@0.1.30` source in this
+repository does not yet include all features present in the published
+`0.1.29` tarball, so it is deliberately excluded from the release chain until
+the source is reconciled and reviewed. The candidate chain uses new immutable
+versions `@xyva/contracts@0.1.2`, `@xyva/bridge-types@0.1.3`, and
+`@xyva/bridge-browser@0.1.2`; the browser package now points at the current
+bridge-types contract instead of republishing an unchanged devDependency-only
+version. Platform `0.1.2` remains the published SDK version. The protected
+workflow now submits every candidate artifact to npm staging for separate
+human approval; it does not make public releases. Platform `0.2.0` is not
+publicly installable until that approval is completed. This review did not
 invoke a release workflow. After the required release approvals, install
 the exact Platform candidate with:
 
