@@ -11,7 +11,7 @@ automation. Product authorization remains server-side.
 
 ## Migration from 0.1.2
 
-Version 0.1.3 updates the API types and reads to match the Foundation contract:
+Version 0.2.0 updates the API types and reads to match the Foundation contract:
 
 - `WorkspaceV1.workspaceId` becomes `WorkspaceV1.id`; `membershipRole` is
   removed from workspaces. Read the role from `ProductAccessV1.membershipRole`.

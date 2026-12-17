@@ -46,4 +46,4 @@ publish_if_missing @xyva/contracts 0.1.0 xyva-contracts-0.1.0.tgz
 publish_if_missing @xyva/bridge-types 0.1.1 xyva-bridge-types-0.1.1.tgz
 publish_if_missing @xyva/bridge-browser 0.1.2 xyva-bridge-browser-0.1.2.tgz
 publish_if_missing @xyva/agent 0.1.30 xyva-agent-0.1.30.tgz
-stage_if_missing @xyva/platform 0.1.3 xyva-platform-0.1.3.tgz
+stage_if_missing @xyva/platform 0.2.0 xyva-platform-0.2.0.tgz

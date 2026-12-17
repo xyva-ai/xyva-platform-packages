@@ -70,7 +70,7 @@ jobs:
             ["bridge-types", "@xyva/bridge-types", "0.1.1", { "@xyva/contracts": "0.1.0" }],
             ["bridge-browser", "@xyva/bridge-browser", "0.1.2", { "@xyva/bridge-types": "0.1.1" }],
             ["agent", "@xyva/agent", "0.1.30", { "@xyva/contracts": "0.1.0", "@xyva/bridge-types": "0.1.1" }],
-            ["platform", "@xyva/platform", "0.1.3", {}],
+            ["platform", "@xyva/platform", "0.2.0", {}],
           ]
           const normalizeDependencies = (entries) => Object.fromEntries(
             [...entries].sort(([left], [right]) => left.localeCompare(right)),
@@ -81,6 +81,8 @@ jobs:
             const expectedDependencies = normalizeDependencies(Object.entries(dependencies))
             if (manifest.name !== name || manifest.version !== version || manifest.repository?.url !== "git+https://github.com/xyva-ai/xyva-platform-packages.git" || JSON.stringify(internal) !== JSON.stringify(expectedDependencies)) throw new Error(`Unexpected immutable contract: ${directory}`)
           }
+          const [major, minor, patch] = JSON.parse(fs.readFileSync("packages/platform/package.json", "utf8")).version.split(".").map(Number)
+          if (major === 0 && minor === 1 && patch >= 2) throw new Error("Breaking Platform SDK release must not satisfy existing ^0.1.2 consumers")
           NODE
       - name: Pack exact immutable chain
         run: |
@@ -90,7 +92,10 @@ jobs:
           test "$(node -p "require('./packages/bridge-types/package.json').version")" = "0.1.1"
           test "$(node -p "require('./packages/bridge-browser/package.json').version")" = "0.1.2"
           test "$(node -p "require('./packages/agent/package.json').version")" = "0.1.30"
-          test "$(node -p "require('./packages/platform/package.json').version")" = "0.1.3"
+          test "$(node -p "require('./packages/platform/package.json').version")" = "0.2.0"
+          packed_platform_version="$(tar -xOf release/xyva-platform-0.2.0.tgz package/package.json | node -e 'let s=""; process.stdin.on("data", c => s += c).on("end", () => process.stdout.write(JSON.parse(s).version))')"
+          test "$packed_platform_version" = "0.2.0"
+          test "$packed_platform_version" != "0.1.3"
           (cd release && sha256sum *.tgz > SHA256SUMS)
       - id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
