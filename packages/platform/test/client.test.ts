@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 
-import { PlatformClientError, createPlatformClient, type ProductAdapterDescriptorV1, type ProductIntegrationRequestV1 } from '../src/index.js'
+import { PlatformClientError, createPlatformClient, type EntitlementState, type ProductAdapterDescriptorV1, type ProductIntegrationRequestV1 } from '../src/index.js'
 
 describe('@xyva/platform client', () => {
+  it('uses the entitlement states defined by platform core', () => {
+    const allStates: Record<EntitlementState, true> = {
+      active: true,
+      trialing: true,
+      cancelled: true,
+      suspended: true,
+    }
+    expect(Object.keys(allStates).sort()).toEqual(['active', 'cancelled', 'suspended', 'trialing'])
+  })
+
   it('exposes versioned adapter and integration contracts without runtime credentials', () => {
     const adapter: ProductAdapterDescriptorV1 = {
       schemaVersion: 1,
@@ -30,14 +40,14 @@ describe('@xyva/platform client', () => {
       baseUrl: 'https://api.xyva.ai',
       fetch: async (input) => {
         requests.push(String(input))
-        return new Response(JSON.stringify([{ workspaceId: 'ws_1', name: 'XYVA', membershipRole: 'owner' }]), {
+        return new Response(JSON.stringify([{ id: 'ws_1', name: 'XYVA' }]), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
       },
     })
 
-    await expect(client.listWorkspaces()).resolves.toEqual([{ workspaceId: 'ws_1', name: 'XYVA', membershipRole: 'owner' }])
+    await expect(client.listWorkspaces()).resolves.toEqual([{ id: 'ws_1', name: 'XYVA' }])
     expect(requests).toEqual(['https://api.xyva.ai/v1/workspaces'])
   })
 
@@ -61,6 +71,26 @@ describe('@xyva/platform client', () => {
     expect(requests).toEqual(['https://api.xyva.ai/v1/product-access'])
   })
 
+  it('uses tenant-scoped Foundation routes for grant and job reads', async () => {
+    const requests: string[] = []
+    const client = createPlatformClient({
+      baseUrl: 'https://api.xyva.ai',
+      fetch: async (input) => {
+        requests.push(String(input))
+        return new Response(JSON.stringify({ workspaceId: 'ws_1', productId: 'device-farm', integrationId: 'qa-studio',
+          version: 'device-farm-v1', capabilities: ['device:discover'], state: 'active', grantedAt: '2026-10-03T00:00:00.000Z' }),
+        { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+    })
+
+    await expect(client.getIntegrationGrant('ws_1', 'qa-studio')).resolves.toEqual({
+      workspaceId: 'ws_1', productId: 'device-farm', integrationId: 'qa-studio',
+      version: 'device-farm-v1', capabilities: ['device:discover'], state: 'active',
+      grantedAt: '2026-10-03T00:00:00.000Z',
+    })
+    expect(requests).toEqual(['https://api.xyva.ai/v1/workspaces/ws_1/integrations/qa-studio'])
+  })
+
   it('rejects unsafe base URLs and identifiers before a request is made', () => {
     expect(() => createPlatformClient({ baseUrl: 'http://api.xyva.ai' })).toThrow('HTTPS')
     expect(() => createPlatformClient({ baseUrl: 'https://user:password@api.xyva.ai' })).toThrow('without credentials')
@@ -73,7 +103,7 @@ describe('@xyva/platform client', () => {
       fetch: async () => new Response(null, { status: 403, headers: { 'x-correlation-id': 'corr_1' } }),
     })
 
-    await expect(client.getJob('job_1')).rejects.toEqual(new PlatformClientError('XYVA platform request failed', 403, 'corr_1'))
+    await expect(client.getJob('ws_1', 'job_1')).rejects.toEqual(new PlatformClientError('XYVA platform request failed', 403, 'corr_1'))
   })
 
   it('sends tenant-bound job commands without leaking workspace routing into the body', async () => {
@@ -82,24 +112,56 @@ describe('@xyva/platform client', () => {
       baseUrl: 'https://api.xyva.ai',
       fetch: async (input, init) => {
         calls.push({ url: String(input), init })
-        return new Response(JSON.stringify({ job: {
-          jobId: 'job_1', state: 'queued', createdAt: '2026-10-03T00:00:00.000Z',
-          correlationId: 'corr_1', resultReference: null,
-        } }), { status: 202, headers: { 'content-type': 'application/json' } })
+        const job = {
+          id: 'job_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
+          capability: 'quality.read',
+          idempotencyKey: 'private-key-123', requestReference: 'private-request-123',
+          correlationId: 'private-correlation-123', artifactReference: 'private-artifact-path',
+          state: 'queued', attempts: 0, maxAttempts: 3, createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
+        }
+        const isRead = init?.method === undefined && String(input).endsWith('/jobs/job_1')
+        return new Response(JSON.stringify(isRead ? job : { job }), { status: isRead ? 200 : 202, headers: { 'content-type': 'application/json' } })
       },
     })
 
     await expect(client.startJob({
       workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
       capability: 'quality.read', idempotencyKey: 'job-request-1',
-    })).resolves.toMatchObject({ jobId: 'job_1' })
+    })).resolves.toEqual({
+      id: 'job_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
+      capability: 'quality.read', state: 'queued', attempts: 0, maxAttempts: 3,
+      createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
+    })
     expect(calls[0]?.url).toBe('https://api.xyva.ai/v1/workspaces/ws_1/jobs')
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
       productId: 'flow', integrationId: 'qa-studio', capability: 'quality.read', idempotencyKey: 'job-request-1',
     })
 
-    await expect(client.cancelJob('ws_1', 'job_1')).resolves.toMatchObject({ jobId: 'job_1' })
+    await expect(client.cancelJob('ws_1', 'job_1')).resolves.toEqual({
+      id: 'job_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
+      capability: 'quality.read', state: 'queued', attempts: 0, maxAttempts: 3,
+      createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
+    })
     expect(calls[1]?.url).toBe('https://api.xyva.ai/v1/workspaces/ws_1/jobs/job_1/cancel')
+
+    await expect(client.getJob('ws_1', 'job_1')).resolves.toEqual({
+      id: 'job_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
+      capability: 'quality.read', state: 'queued', attempts: 0, maxAttempts: 3,
+      createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
+    })
+    expect(calls[2]?.url).toBe('https://api.xyva.ai/v1/workspaces/ws_1/jobs/job_1')
+  })
+
+  it('rejects malformed job fields before returning a typed public response', async () => {
+    const client = createPlatformClient({
+      baseUrl: 'https://api.xyva.ai',
+      fetch: async () => new Response(JSON.stringify({
+        id: 'job_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
+        capability: 'quality.read', state: ['queued'], attempts: 0, maxAttempts: 3,
+        createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    })
+    await expect(client.getJob('ws_1', 'job_1')).rejects.toThrow('invalid job')
   })
 
   it('maps the staging-only QA validation contract to a bounded platform job', async () => {
@@ -109,8 +171,9 @@ describe('@xyva/platform client', () => {
       fetch: async (input, init) => {
         calls.push({ url: String(input), init })
         return new Response(JSON.stringify({ job: {
-          jobId: 'job_qa_1', state: 'queued', createdAt: '2026-10-03T00:00:00.000Z',
-          correlationId: 'flow-run-01', resultReference: null,
+          id: 'job_qa_1', workspaceId: 'ws_1', productId: 'flow', integrationId: 'qa-studio',
+          capability: 'qa.validation.run',
+          state: 'queued', attempts: 0, maxAttempts: 3, createdAt: '2026-10-03T00:00:00.000Z', updatedAt: '2026-10-03T00:00:00.000Z',
         } }), { status: 202, headers: { 'content-type': 'application/json' } })
       },
     })
@@ -125,7 +188,7 @@ describe('@xyva/platform client', () => {
       capability: 'qa.validation.run',
       correlationId: 'flow-run-01',
       idempotencyKey: 'qa-validation-01',
-    })).resolves.toMatchObject({ jobId: 'job_qa_1' })
+    })).resolves.toMatchObject({ id: 'job_qa_1' })
 
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
       productId: 'flow', integrationId: 'qa-studio', capability: 'qa.validation.run',

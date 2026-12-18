@@ -1,6 +1,6 @@
 {
   "name": "@xyva/agent",
-  "version": "0.1.15",
+  "version": "0.1.30",
   "description": "Local test agent for xyva.ai.",
   "private": false,
   "license": "Apache-2.0",
@@ -35,16 +35,17 @@
   },
   "dependencies": {
     "@axe-core/playwright": "4.11.3",
-    "@xyva/bridge-types": "0.1.1",
-    "@xyva/contracts": "0.1.0",
-    "body-parser": "2.3.0",
+    "@xyva/bridge-types": "0.1.3",
+    "@xyva/contracts": "0.1.2",
+    "body-parser": "2.4.0",
     "chalk": "5.6.2",
     "commander": "14.0.3",
     "cors": "2.8.6",
     "express": "5.2.1",
     "open": "10.2.0",
     "playwright": "1.62.0",
-    "ws": "8.21.0"
+    "qs": "6.17.2",
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
