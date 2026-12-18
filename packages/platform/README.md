@@ -24,10 +24,11 @@ Version 0.2.0 updates the API types and reads to match the Foundation contract:
 - `ProductEntitlementV1.capability` is removed. `validUntil` is optional
   instead of nullable; `subscriptionReference` is optional.
 - Entitlement states replace `expired` and `revoked` with `cancelled`.
-- `PlatformJobV1.resultReference` is replaced by optional
-  `artifactReference`; `correlationId` is now optional. Jobs also expose their
-  workspace, product, integration, capability, idempotency, attempt, and update
-  metadata, plus optional `requestReference` and `leaseExpiresAt`.
+- `PlatformJobV1.resultReference` and private request metadata are no longer
+  part of the public job response. Jobs expose their workspace, product,
+  integration, capability, state, attempt, and timestamp metadata, plus
+  optional `leaseExpiresAt`. Idempotency keys, correlation IDs, product request
+  references, and artifact references remain internal to the Foundation API.
 
 Update call sites before upgrading:
 

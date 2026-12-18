@@ -53,10 +53,15 @@ versions `@xyva/contracts@0.1.2`, `@xyva/bridge-types@0.1.3`, and
 `@xyva/bridge-browser@0.1.2`; the browser package now points at the current
 bridge-types contract instead of republishing an unchanged devDependency-only
 version. Platform `0.1.2` remains the published SDK version. The protected
-workflow now submits every candidate artifact to npm staging for separate
-human approval; it does not make public releases. Platform `0.2.0` is not
-publicly installable until that approval is completed. This review did not
-invoke a release workflow. After the required release approvals, install
+workflow stages one candidate per invocation. Approve and publish each
+prerequisite before staging its dependent: contracts `0.1.2`, bridge-types
+`0.1.3`, then bridge-browser `0.1.2`. The staging script verifies the exact
+prerequisite version and SHA-1 integrity against the reviewed tarball from
+npm's registry and fails closed if it is missing, different, or unavailable.
+Platform `0.2.0` is independent of that chain. The workflow does
+not publish publicly; npm-side human approval remains separate. Platform
+`0.2.0` is not publicly installable until that approval is completed. This
+review did not invoke a release workflow. After the required release approvals, install
 the exact Platform candidate with:
 
 ```sh

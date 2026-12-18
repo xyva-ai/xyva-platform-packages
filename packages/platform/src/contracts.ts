@@ -68,16 +68,12 @@ export interface PlatformJobV1 {
   readonly productId: string
   readonly integrationId: string
   readonly capability: string
-  readonly idempotencyKey: string
-  readonly requestReference?: string
-  readonly correlationId?: string
   readonly state: JobState
   readonly attempts: number
   readonly maxAttempts: number
   readonly leaseExpiresAt?: string
   readonly createdAt: string
   readonly updatedAt: string
-  readonly artifactReference?: string
 }
 
 export interface StartPlatformJobRequestV1 {

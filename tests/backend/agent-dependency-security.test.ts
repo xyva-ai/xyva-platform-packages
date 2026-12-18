@@ -99,8 +99,13 @@ describe('agent production dependency security contract', () => {
     expect(agentManifest.version).toBe('0.1.30')
     expect(releaseScript).toContain('npm stage publish')
     expect(releaseScript).not.toMatch(/^\s*npm\s+publish\b/m)
+    expect(releaseScript).toContain('exact prerequisite version')
+    expect(releaseScript).toContain('Blocked: approve and publish')
+    expect(releaseScript).toContain('Usage: stage-next-chain.sh contracts|bridge-types|bridge-browser|platform')
     expect(releaseScript).not.toContain('@xyva/agent')
     expect(releaseWorkflow).toContain('STAGE_NEXT_CHAIN')
+    expect(releaseWorkflow).toContain('package_target:')
+    expect(releaseWorkflow).toContain('stage-next-chain.sh "$PACKAGE_TARGET"')
     expect(releaseWorkflow).not.toContain('PUBLISH_NEXT_CHAIN')
     expect(releaseWorkflow).not.toContain('inputs.publish_mode')
     expect(releaseWorkflow).toContain("if: inputs.stage_mode == 'bootstrap'")
@@ -139,7 +144,7 @@ describe('agent production dependency security contract', () => {
       }
       fs.writeFileSync(path.join(temporaryRoot, 'SHA256SUMS'), 'mock artifact checksums\n')
 
-      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh')], {
+      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh'), 'contracts'], {
         cwd: temporaryRoot,
         encoding: 'utf8',
         env: {
@@ -150,7 +155,108 @@ describe('agent production dependency security contract', () => {
       })
 
       expect(result.status).toBe(0)
-      expect(fs.readFileSync(stageLog, 'utf8').trim().split('\n')).toHaveLength(4)
+      expect(fs.readFileSync(stageLog, 'utf8').trim().split('\n')).toHaveLength(1)
+    } finally {
+      fs.rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('blocks a dependent candidate until its exact prerequisite version is published', () => {
+    const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xyva-npm-order-test-'))
+    const mockBin = path.join(temporaryRoot, 'bin')
+    const stageLog = path.join(temporaryRoot, 'stage.log')
+    fs.mkdirSync(mockBin)
+    try {
+      const mockNpm = path.join(mockBin, 'npm')
+      fs.writeFileSync(
+        mockNpm,
+        '#!/bin/sh\nif [ "$1" = "view" ] && [ "$2" = "@xyva/contracts@0.1.2" ] && [ "$3" = "version" ]; then if [ -n "$PREREQUISITE_VERSION" ]; then printf "%s\\n" "$PREREQUISITE_VERSION"; exit 0; else echo "npm ERR! code E404" >&2; exit 1; fi; fi\nif [ "$1" = "view" ]; then echo "npm ERR! code E404" >&2; exit 1; fi\nif [ "$1" = "stage" ]; then printf "%s\\n" "$*" >> "$STAGE_LOG"; exit 0; fi\nexit 9\n',
+      )
+      fs.chmodSync(mockNpm, 0o755)
+      const mockShasum = path.join(mockBin, 'shasum')
+      fs.writeFileSync(mockShasum, '#!/bin/sh\nif [ "$1" = "-a" ] && [ "$2" = "256" ] && [ "$3" = "-c" ]; then exit 0; fi\nexit 9\n')
+      fs.chmodSync(mockShasum, 0o755)
+      fs.writeFileSync(path.join(temporaryRoot, 'xyva-bridge-types-0.1.3.tgz'), 'candidate')
+      fs.writeFileSync(path.join(temporaryRoot, 'SHA256SUMS'), 'mock artifact checksums\n')
+
+      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh'), 'bridge-types'], {
+        cwd: temporaryRoot,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: mockBin, STAGE_LOG: stageLog, PREREQUISITE_VERSION: '' },
+      })
+
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('@xyva/contracts@0.1.2 before staging @xyva/bridge-types@0.1.3')
+      expect(fs.existsSync(stageLog)).toBe(false)
+    } finally {
+      fs.rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('blocks a published prerequisite whose bytes differ from the reviewed tarball', () => {
+    const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xyva-npm-integrity-test-'))
+    const mockBin = path.join(temporaryRoot, 'bin')
+    const stageLog = path.join(temporaryRoot, 'stage.log')
+    fs.mkdirSync(mockBin)
+    try {
+      const mockNpm = path.join(mockBin, 'npm')
+      fs.writeFileSync(
+        mockNpm,
+        '#!/bin/sh\nif [ "$1" = "view" ] && [ "$3" = "version" ]; then printf "%s\\n" "${2##*@}"; exit 0; fi\nif [ "$1" = "view" ] && [ "$3" = "dist.shasum" ]; then printf "%s\\n" "different-bytes"; exit 0; fi\nif [ "$1" = "stage" ]; then printf "%s\\n" "$*" >> "$STAGE_LOG"; exit 0; fi\nexit 9\n',
+      )
+      fs.chmodSync(mockNpm, 0o755)
+      const mockShasum = path.join(mockBin, 'shasum')
+      fs.writeFileSync(
+        mockShasum,
+        '#!/bin/sh\nif [ "$1" = "-a" ] && [ "$2" = "256" ] && [ "$3" = "-c" ]; then exit 0; fi\nif [ "$1" = "-a" ] && [ "$2" = "1" ]; then printf "%s  %s\\n" "$LOCAL_SHA1" "$3"; exit 0; fi\nexit 9\n',
+      )
+      fs.chmodSync(mockShasum, 0o755)
+      fs.writeFileSync(path.join(temporaryRoot, 'xyva-contracts-0.1.2.tgz'), 'reviewed-contracts')
+      fs.writeFileSync(path.join(temporaryRoot, 'xyva-bridge-types-0.1.3.tgz'), 'candidate-types')
+      fs.writeFileSync(path.join(temporaryRoot, 'SHA256SUMS'), 'mock artifact checksums\n')
+
+      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh'), 'bridge-types'], {
+        cwd: temporaryRoot,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: mockBin,
+          STAGE_LOG: stageLog,
+          LOCAL_SHA1: createHash('sha1').update('reviewed-contracts').digest('hex'),
+        },
+      })
+
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('published bytes for @xyva/contracts@0.1.2 do not match')
+      expect(fs.existsSync(stageLog)).toBe(false)
+    } finally {
+      fs.rmSync(temporaryRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed on npm registry authorization errors without staging', () => {
+    const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xyva-npm-auth-error-test-'))
+    const mockBin = path.join(temporaryRoot, 'bin')
+    const stageLog = path.join(temporaryRoot, 'stage.log')
+    fs.mkdirSync(mockBin)
+    try {
+      const mockNpm = path.join(mockBin, 'npm')
+      fs.writeFileSync(mockNpm, '#!/bin/sh\nif [ "$1" = "view" ]; then echo "npm ERR! code E401" >&2; exit 1; fi\nif [ "$1" = "stage" ]; then printf "%s\\n" "$*" >> "$STAGE_LOG"; exit 0; fi\nexit 9\n')
+      fs.chmodSync(mockNpm, 0o755)
+      const mockShasum = path.join(mockBin, 'shasum')
+      fs.writeFileSync(mockShasum, '#!/bin/sh\nif [ "$1" = "-a" ] && [ "$2" = "256" ] && [ "$3" = "-c" ]; then exit 0; fi\nexit 9\n')
+      fs.chmodSync(mockShasum, 0o755)
+      fs.writeFileSync(path.join(temporaryRoot, 'xyva-contracts-0.1.2.tgz'), 'candidate')
+      fs.writeFileSync(path.join(temporaryRoot, 'SHA256SUMS'), 'mock artifact checksums\n')
+
+      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh'), 'contracts'], {
+        cwd: temporaryRoot,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: mockBin, STAGE_LOG: stageLog },
+      })
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('npm registry query failed')
+      expect(fs.existsSync(stageLog)).toBe(false)
     } finally {
       fs.rmSync(temporaryRoot, { recursive: true, force: true })
     }
@@ -187,7 +293,7 @@ describe('agent production dependency security contract', () => {
       }
       fs.writeFileSync(path.join(temporaryRoot, 'SHA256SUMS'), 'mock artifact checksums\n')
 
-      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh')], {
+      const result = spawnSync('/bin/bash', [path.join(repoRoot, 'scripts/release/stage-next-chain.sh'), 'contracts'], {
         cwd: temporaryRoot,
         encoding: 'utf8',
         env: {
