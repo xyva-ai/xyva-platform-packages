@@ -97,6 +97,18 @@ describe('@xyva/platform client', () => {
     expect(() => createPlatformClient({ baseUrl: 'not a url' })).toThrow('absolute HTTPS')
   })
 
+  it('rejects missing runtime identifiers before making a request', async () => {
+    let called = false
+    const client = createPlatformClient({
+      baseUrl: 'https://api.xyva.ai',
+      fetch: async () => { called = true; return new Response('{}', { status: 200 }) },
+    })
+
+    await expect((client.getJob as (workspaceId: string, jobId?: string) => Promise<unknown>)('ws_1'))
+      .rejects.toThrow('jobId must be a bounded identifier')
+    expect(called).toBe(false)
+  })
+
   it('exposes status and correlation ID without parsing error payloads', async () => {
     const client = createPlatformClient({
       baseUrl: 'https://api.xyva.ai',

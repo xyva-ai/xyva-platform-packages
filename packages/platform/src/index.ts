@@ -36,8 +36,8 @@ function apiBaseUrl(value: string): URL {
   return parsed
 }
 
-function assertIdentifier(value: string, name: string): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value)) throw new TypeError(`${name} must be a bounded identifier`)
+function assertIdentifier(value: unknown, name: string): asserts value is string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value)) throw new TypeError(`${name} must be a bounded identifier`)
 }
 
 async function responseJson<T>(response: Response): Promise<T> {
