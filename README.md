@@ -33,21 +33,51 @@ review the selected scan preset before execution.
 
 ## Alpha packages
 
-The immutable Alpha chain was published in dependency order:
+The current public Alpha versions checked in the npm registry on
+2026-12-17 are available as immutable versions:
 
 ```sh
-npm install @xyva/contracts@0.1.0
-npm install @xyva/bridge-types@0.1.1
-npm install @xyva/bridge-browser@0.1.0
-npm install @xyva/agent@0.1.13
+npm install @xyva/contracts@0.1.1
+npm install @xyva/bridge-types@0.1.2
+npm install @xyva/bridge-browser@0.1.1
+npm install @xyva/agent@0.1.28
 npm install @xyva/platform@0.1.2
 ```
+
+The registry currently tags `@xyva/agent@0.1.29` as `next`, while `0.1.28` is
+the latest stable release. The candidate `@xyva/agent@0.1.30` source in this
+repository does not yet include all features present in the published
+`0.1.29` tarball, so it is deliberately excluded from the release chain until
+the source is reconciled and reviewed. The candidate chain uses new immutable
+versions `@xyva/contracts@0.1.2`, `@xyva/bridge-types@0.1.3`, and
+`@xyva/bridge-browser@0.1.2`; the browser package now points at the current
+bridge-types contract instead of republishing an unchanged devDependency-only
+version. Platform `0.1.2` remains the published SDK version. The protected
+workflow stages one candidate per invocation. Approve and publish each
+prerequisite before staging its dependent: contracts `0.1.2`, bridge-types
+`0.1.3`, then bridge-browser `0.1.2`. The staging script verifies the exact
+prerequisite version and SHA-1 integrity against the reviewed tarball from
+npm's registry and fails closed if it is missing, different, or unavailable.
+Platform `0.2.0` is independent of that chain. The workflow does
+not publish publicly; npm-side human approval remains separate. Platform
+`0.2.0` is not publicly installable until that approval is completed. This
+review did not invoke a release workflow. After the required release approvals, install
+the exact Platform candidate with:
+
+```sh
+npm install @xyva/platform@0.2.0
+```
+
+`@xyva/platform@0.2.0` includes breaking SDK API changes. Follow the
+[`@xyva/platform` migration guide](packages/platform/README.md#migration-from-012)
+and deploy the matching Foundation workspace-scoped read API before adopting
+the new client. The required Foundation candidate is PR #29 and is not deployed.
 
 The release workflow selected the `next` channel and never selected `latest`.
 For the two newly created package names, npm also exposes its required initial
 `latest` alias to the same sole version. Existing `latest` aliases for
 `@xyva/bridge-types` and `@xyva/agent` were not moved. Alpha consumers must use
-the exact versions above or explicitly select `next`.
+the exact published versions above or explicitly select `next`.
 
 ## Source verification
 

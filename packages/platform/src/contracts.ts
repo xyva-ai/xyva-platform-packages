@@ -1,5 +1,6 @@
 export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer'
-export type EntitlementState = 'active' | 'trialing' | 'suspended' | 'expired' | 'revoked'
+// Keep this union aligned with xyva-platform-core, the system of record.
+export type EntitlementState = 'active' | 'trialing' | 'cancelled' | 'suspended'
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
 
 /** Public, transport-safe descriptor for a registered product adapter. */
@@ -29,17 +30,16 @@ export interface PlatformIdentityV1 {
 }
 
 export interface WorkspaceV1 {
-  readonly workspaceId: string
+  readonly id: string
   readonly name: string
-  readonly membershipRole: WorkspaceRole
 }
 
 export interface ProductEntitlementV1 {
   readonly workspaceId: string
   readonly productId: string
-  readonly capability: string
   readonly state: EntitlementState
-  readonly validUntil: string | null
+  readonly validUntil?: string
+  readonly subscriptionReference?: string
 }
 
 /** Minimal entitlement view used by the central product switcher. */
@@ -54,18 +54,26 @@ export interface ProductAccessV1 {
 
 export interface IntegrationGrantV1 {
   readonly workspaceId: string
+  readonly productId: string
   readonly integrationId: string
   readonly version: string
-  readonly scopes: readonly string[]
+  readonly capabilities: readonly string[]
   readonly state: 'active' | 'revoked'
+  readonly grantedAt: string
 }
 
 export interface PlatformJobV1 {
-  readonly jobId: string
+  readonly id: string
+  readonly workspaceId: string
+  readonly productId: string
+  readonly integrationId: string
+  readonly capability: string
   readonly state: JobState
+  readonly attempts: number
+  readonly maxAttempts: number
+  readonly leaseExpiresAt?: string
   readonly createdAt: string
-  readonly correlationId: string
-  readonly resultReference: string | null
+  readonly updatedAt: string
 }
 
 export interface StartPlatformJobRequestV1 {

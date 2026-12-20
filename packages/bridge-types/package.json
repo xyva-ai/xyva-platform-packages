@@ -1,6 +1,6 @@
 {
   "name": "@xyva/bridge-types",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "Shared bridge protocol types and provider client for XYVA products and the local agent.",
   "private": false,
   "license": "Apache-2.0",
@@ -33,7 +33,7 @@
     "tsup": "^8.5.0"
   },
   "dependencies": {
-    "@xyva/contracts": "0.1.0"
+    "@xyva/contracts": "0.1.2"
   },
   "scripts": {
     "build": "npm run build --workspace @xyva/contracts && tsup src/index.ts --format esm --dts --outDir dist --clean --external @xyva/contracts",
