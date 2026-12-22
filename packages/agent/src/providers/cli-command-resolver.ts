@@ -15,6 +15,8 @@ function rootsFor(platform: NodeJS.Platform, homeDir: string, env: NodeJS.Proces
   if (platform === 'win32') {
     return [
       env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), path.join(homeDir, '.local', 'bin'), path.join(homeDir, '.npm-global'), path.join(homeDir, 'AppData', 'Roaming', 'npm'),
+      // Windows protects this directory and uses it for app execution aliases such as wt.exe.
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'),
     ].filter((root): root is string => Boolean(root)).map((root) => ({ root, kind: root.includes('npm') ? 'npm-global' : root.includes(homeDir) ? 'user-managed' : 'system' }))
   }
   return [
@@ -61,7 +63,10 @@ export class TrustedCliCommandResolver implements CliCommandResolver {
         try {
           const canonical = await fs.realpath(candidate)
           if (inside(canonical, this.#cwd)) { sawUntrusted = true; continue }
-          const root = roots.find((trustedRoot) => inside(canonical, trustedRoot.root))
+          const root = roots.find((trustedRoot) => inside(canonical, trustedRoot.root)
+            && (trustedRoot.root.toLowerCase().endsWith(`${path.sep}microsoft${path.sep}windowsapps`)
+              ? this.#platform === 'win32' && command === 'wt' && path.basename(canonical).toLowerCase() === 'wt.exe'
+              : true))
           if (!root || !(await secureFile(canonical, this.#platform))) { sawUntrusted = true; continue }
           return { command, executablePath: canonical, installationKind: canonical.includes(`${path.sep}node_modules${path.sep}`) ? 'npm-global' : root.kind, trusted: true, detail: 'Trusted CLI installation resolved.' }
         } catch { /* candidate does not exist or cannot be canonicalized */ }
