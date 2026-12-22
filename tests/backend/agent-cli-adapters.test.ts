@@ -34,7 +34,11 @@ const trustedResolver: CliCommandResolver = {
 }
 
 function adapters(runner: CliProcessRunner, processes = new CliProcessManager()) {
-  return createCliAdapters(runner, { resolver: trustedResolver, processes })
+  return createCliAdapters(runner, {
+    resolver: trustedResolver,
+    processes,
+    profileHome: (providerId) => path.join(os.tmpdir(), `xyva-cli-test-profile-${providerId}`),
+  })
 }
 
 function readyDiscoveryResult(input: Parameters<CliProcessRunner['run']>[0]) {
@@ -147,7 +151,8 @@ describe('official CLI adapter discovery', () => {
   })
 
   it('starts only the verified official login commands through the injected visible-terminal launcher', async () => {
-    const launches: Array<{ providerId: string; executable: string; args: readonly string[] }> = []
+    const launches: Array<{ providerId: string; executable: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+    const profileHome = (providerId: 'codex' | 'claude' | 'agy') => path.join(os.tmpdir(), `xyva-login-profile-${providerId}`)
     const adapterMap = createCliAdapters(fakeRunner(async (input) => {
       if (input.args.length === 1 && input.args[0] === '--version') {
         return { exitCode: 0, stdout: input.command === 'claude' ? 'claude 2.1.259' : input.command === 'agy' ? '1.6.1' : 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
@@ -157,16 +162,19 @@ describe('official CLI adapter discovery', () => {
         : { exitCode: 1, stdout: '', stderr: input.command === 'agy' ? 'Error: not signed in; run agy login' : 'Not logged in', timedOut: false, cancelled: false }
     }), {
       resolver: trustedResolver,
-      loginTerminal: { async launch(providerId, executable, args) { launches.push({ providerId, executable, args }); return true } },
+      profileHome,
+      loginTerminal: { async launch(providerId, executable, args, env) { launches.push({ providerId, executable, args, ...(env ? { env } : {}) }); return true } },
     })
     for (const providerId of ['codex', 'claude', 'agy'] as const) {
       await expect(adapterMap.get(providerId)!.beginLogin()).resolves.toMatchObject({ started: true })
     }
-    expect(launches).toEqual([
+    expect(launches.map(({ providerId, executable, args }) => ({ providerId, executable, args }))).toEqual([
       { providerId: 'codex', executable: 'codex', args: ['login', '--device-auth'] },
       { providerId: 'claude', executable: 'claude', args: ['auth', 'login'] },
       { providerId: 'agy', executable: 'agy', args: ['login', '--no-browser'] },
     ])
+    expect(launches[0].env).toMatchObject({ CODEX_HOME: profileHome('codex'), HOME: profileHome('codex') })
+    expect(launches[1].env).toBeUndefined()
   })
 
   it('marks an unreadable or obsolete version unsupported without exposing stderr', async () => {
@@ -205,6 +213,8 @@ describe('Codex CLI pilot execution policy', () => {
     expect(observed!.args).toEqual(['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json', '-c', 'default_permissions="xyva_cli"', '-c', 'permissions.xyva_cli.extends=":read-only"', '-c', 'permissions.xyva_cli.filesystem.:root="deny"', '-c', 'permissions.xyva_cli.filesystem.:minimal="read"', '-c', 'permissions.xyva_cli.network.enabled=false', '-c', 'web_search="disabled"', '-c', 'agents.enabled=false', '-C', observed!.cwd, '-'])
     expect(observed!.stdin).toBe('$(do-not-execute) --dangerously-bypass-approvals-and-sandbox')
     expect(observed!.env).not.toHaveProperty('OPENAI_API_KEY')
+    expect(observed!.env.CODEX_HOME).toBe(path.join(os.tmpdir(), 'xyva-cli-test-profile-codex'))
+    expect(observed!.env.HOME).toBe(observed!.env.CODEX_HOME)
   })
 
   it('propagates cancellation to the process runner and normalizes the error', async () => {

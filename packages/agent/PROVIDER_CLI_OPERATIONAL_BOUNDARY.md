@@ -9,7 +9,7 @@ client.
 
 | Provider | Discovery | Synthetic adapter profile | Real product execution |
 | --- | --- | --- | --- |
-| Codex CLI | Secret-free version plus documented login-status probe | Fixed `exec` arguments, explicit custom read-only permission profile, and stdin prompt in a temporary working directory using the native auth profile | Not accepted for product execution yet; the authenticated profile loads installed plugin/MCP configuration even with `--ignore-user-config`, `mcp_servers={}`, `plugins={}`, and the tested plugin-disable overrides. An isolated `CODEX_HOME` prevented that profile loading but had no login session. Native Windows remains unaccepted. |
+| Codex CLI | Secret-free version plus login-status probe in a private dedicated profile | Fixed `exec` arguments, explicit custom read-only permission profile, stdin prompt in a temporary working directory, and dedicated private `CODEX_HOME`; credentials are never copied from the user's normal Codex profile | Not accepted for product execution yet; private profile provisioning and login launch are implemented but need a real authenticated inference and no-MCP-startup verification. Native Windows remains unaccepted. |
 | Claude Code | Secret-free version plus documented JSON login status | Fixed print/JSON/no-session/no-tool/restricted arguments and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; provider operating mode and native device evidence remain unaccepted |
 | Google Antigravity CLI (`agy`) | Version and documented login status | Model query and inference are blocked; native login remains available | No product inference or model selection until isolated native authentication and startup are verified against synthetic hooks and concurrent profile changes |
 
@@ -29,13 +29,15 @@ previous local low-effort Neon response is historical evidence only and does
 not establish a secure product boundary. QA Studio browser tests remain mocks.
 
 Codex inference also remains disabled from customer/product acceptance until
-the native session can be used without loading profile-controlled plugins or
-MCP servers. A real authenticated local call returned the expected answer, but
-Codex still attempted MCP startup after the tested CLI configuration overrides;
+the new private profile has been authenticated and exercised. A real call
+through the user's ordinary profile returned the expected answer, but Codex
+still attempted MCP startup after the tested CLI configuration overrides;
 those remote MCP attempts failed with HTTP 403. A temporary `CODEX_HOME`
-stopped use of the existing plugin profile but was unauthenticated. This is
-not proof that Codex can be safely isolated while retaining its normal native
-login, and the temporary test did not change the user's profile.
+stopped use of the existing plugin profile but was unauthenticated. The
+adapter now provisions a persistent private `CODEX_HOME` under XYVA Agent
+state and opens the official login in that profile. It does not change or copy
+the normal user's profile. Login and inference through this dedicated profile
+remain unverified.
 
 ## Consent and updates
 

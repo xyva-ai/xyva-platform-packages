@@ -148,12 +148,14 @@ guidance; it does not install, upgrade, or modify globally managed CLIs.
 Unit tests inject a fake process runner. Production adapters use the native
 provider authentication profile and a temporary working directory; prompts go
 over stdin and credentials are not copied into QA Studio.
-Codex uses a fixed custom read-only permission profile and isolated temporary
-working directory. A real authenticated call returned the expected answer,
-but the CLI still attempted profile-installed MCP startup despite tested
-configuration overrides. Codex product inference remains unaccepted until
-that native profile can be isolated without losing the user's login; native
-Windows remains a separate gate.
+Codex uses a fixed custom read-only permission profile, isolated temporary
+working directory, and a dedicated private `CODEX_HOME` under the local XYVA
+Agent state directory. XYVA does not copy an existing Codex session into that
+profile; the user signs into it through the visible native login terminal. The
+normal Codex profile remains untouched. This removes its installed plugins
+and MCP configuration from the execution profile. The dedicated profile and
+login path still require a real end-to-end verification before Codex product
+inference is accepted; native Windows remains a separate gate.
 
 AGY version, documented login status, and native login remain available. Model
 listing and selection stay disabled while product inference is fail-closed.

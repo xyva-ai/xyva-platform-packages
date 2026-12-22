@@ -6,6 +6,7 @@ import { CliVersionManager } from './cli-version-manager.js'
 import { TrustedCliCommandResolver } from './cli-command-resolver.js'
 import { CliProcessManager } from './cli-process-manager.js'
 import { SpawnCliProcessRunner } from './cli-process-runner.js'
+import { ensureCliProfileHome } from './cli-profile-home.js'
 import { NativeCliLoginTerminalLauncher, type CliLoginTerminalLauncher } from './cli-login-terminal.js'
 import type {
   CliCommandResolver,
@@ -92,6 +93,12 @@ function safeEnvironment(isolatedHome?: string, trustedExecutablePath?: string):
     }
 }
 
+function providerEnvironment(providerId: CliProviderId, trustedExecutablePath?: string, profileHome = ensureCliProfileHome): NodeJS.ProcessEnv {
+  if (providerId !== 'codex') return safeEnvironment(os.homedir(), trustedExecutablePath)
+  const home = profileHome(providerId)
+  return { ...safeEnvironment(home, trustedExecutablePath), CODEX_HOME: home }
+}
+
 function versionFromOutput(value: string): string | null {
   const match = value.match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u)
   return match?.[0] || null
@@ -141,6 +148,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
     private readonly resolver: CliCommandResolver = new TrustedCliCommandResolver(),
     private readonly processes: CliProcessManager = new CliProcessManager(),
     private readonly loginTerminal: CliLoginTerminalLauncher = new NativeCliLoginTerminalLauncher(),
+    private readonly profileHome: typeof ensureCliProfileHome = ensureCliProfileHome,
   ) {}
 
   public get providerId(): CliProviderId { return this.definition.providerId }
@@ -188,7 +196,8 @@ export class GenericCliAdapter implements CliProviderAdapter {
       if (status.authentication === 'authenticated') return { started: false, detail: 'The provider CLI is already authenticated.' }
       const resolved = await this.resolver.resolve(this.definition.command)
       if (!resolved.trusted || !resolved.executablePath) return { started: false, detail: 'The provider CLI executable is not trusted.' }
-      const started = await this.loginTerminal.launch(this.providerId, resolved.executablePath, this.definition.loginArgs)
+      const loginEnvironment = this.providerId === 'codex' ? providerEnvironment(this.providerId, resolved.executablePath, this.profileHome) : undefined
+      const started = await this.loginTerminal.launch(this.providerId, resolved.executablePath, this.definition.loginArgs, loginEnvironment)
       if (started) this.lastLoginLaunchAt = Date.now()
       return started
         ? { started: true, detail: 'The official provider CLI login was opened in the local terminal.' }
@@ -202,7 +211,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
     if (!resolved.trusted || !resolved.executablePath) return []
     const result = await this.runner.run({
       command: resolved.executablePath, args: ['models'], cwd: os.tmpdir(),
-      env: safeEnvironment(os.homedir(), resolved.executablePath),
+      env: providerEnvironment(this.providerId, resolved.executablePath, this.profileHome),
       timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 16_384,
     })
     if (result.exitCode !== 0 || result.timedOut || result.cancelled || result.outputLimitExceeded) return []
@@ -243,7 +252,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
       // provider context available without copying credentials into XYVA.
       // The authorized local CLI user owns native authentication. Keep the
       // session in that user's profile; never copy credentials into QA Studio.
-      const executionEnvironment = safeEnvironment(os.homedir(), resolved.executablePath)
+      const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
       const result = await this.runner.run({
         command: resolved.executablePath,
         args: invocation,
@@ -282,7 +291,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
 
   private async authenticationStatus(command: string, signal?: AbortSignal): Promise<CliDiscoveryStatus['authentication']> {
     if (!this.definition.authenticationArgs) return 'not_checked'
-    const authEnvironment = safeEnvironment(os.homedir(), command)
+    const authEnvironment = providerEnvironment(this.providerId, command, this.profileHome)
     const result = await this.runner.run({
       command, args: this.definition.authenticationArgs, cwd: os.tmpdir(), env: authEnvironment, signal, timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 4_096,
     })
@@ -399,8 +408,8 @@ function parseAgyJson(stdout: string): CliInferenceResult {
 
 export function createCliAdapters(
   runner?: CliProcessRunner,
-  options: { resolver?: CliCommandResolver; processes?: CliProcessManager; loginTerminal?: CliLoginTerminalLauncher } = {},
+  options: { resolver?: CliCommandResolver; processes?: CliProcessManager; loginTerminal?: CliLoginTerminalLauncher; profileHome?: typeof ensureCliProfileHome } = {},
 ): Map<CliProviderId, CliProviderAdapter> {
   const processes = options.processes || new CliProcessManager()
-  return new Map(DEFINITIONS.map((definition) => [definition.providerId, new GenericCliAdapter(definition, runner, undefined, options.resolver, processes, options.loginTerminal)]))
+  return new Map(DEFINITIONS.map((definition) => [definition.providerId, new GenericCliAdapter(definition, runner, undefined, options.resolver, processes, options.loginTerminal, options.profileHome)]))
 }
