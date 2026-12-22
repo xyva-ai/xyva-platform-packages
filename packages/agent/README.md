@@ -153,9 +153,11 @@ working directory, and a dedicated private `CODEX_HOME` under the local XYVA
 Agent state directory. XYVA does not copy an existing Codex session into that
 profile; the user signs into it through the visible native login terminal. The
 normal Codex profile remains untouched. This removes its installed plugins
-and MCP configuration from the execution profile. The dedicated profile and
-login path still require a real end-to-end verification before Codex product
-inference is accepted; native Windows remains a separate gate.
+and MCP configuration from the execution profile. Authentication is configured
+to use a private file in that profile instead of the OS keychain. The
+dedicated profile and login path still require a real end-to-end verification
+before Codex product inference is accepted; native Windows remains a separate
+gate.
 
 AGY version, documented login status, and native login remain available. Model
 listing and selection stay disabled while product inference is fail-closed.

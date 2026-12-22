@@ -23,7 +23,7 @@ describe('private native CLI profile home', () => {
     process.env.XYVA_AGENT_STATE_DIR = path.join(temporaryRoot, 'state')
 
     const profileHome = ensureCliProfileHome('codex')
-    expect(profileHome).toBe(path.join(temporaryRoot, 'state', 'provider-cli-codex'))
+    expect(profileHome).toBe(path.join(fs.realpathSync(path.join(temporaryRoot, 'state')), 'provider-cli-codex'))
     expect(fs.lstatSync(profileHome).isDirectory()).toBe(true)
     expect(fs.lstatSync(profileHome).isSymbolicLink()).toBe(false)
     expect(fs.statSync(profileHome).mode & 0o777).toBe(0o700)

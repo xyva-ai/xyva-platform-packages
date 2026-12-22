@@ -45,7 +45,7 @@ function readyDiscoveryResult(input: Parameters<CliProcessRunner['run']>[0]) {
   if (input.args.length === 1 && input.args[0] === '--version') {
     return { exitCode: 0, stdout: input.command === 'claude' ? 'claude 2.1.259' : input.command === 'agy' ? '1.6.1' : 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
   }
-  if (input.args.join(' ') === 'login status' || input.args.join(' ') === 'auth status --json' || input.args.join(' ') === 'login --status') {
+  if (input.args.join(' ') === '-c cli_auth_credentials_store=file login status' || input.args.join(' ') === 'auth status --json' || input.args.join(' ') === 'login --status') {
     return { exitCode: 0, stdout: input.command === 'claude' ? JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) : 'logged in', stderr: '', timedOut: false, cancelled: false }
   }
   if (input.args.join(' ') === 'auth status') {
@@ -147,7 +147,7 @@ describe('official CLI adapter discovery', () => {
     }))
     const status = await new CliAdapterRegistry(adapterMap).status({ checkAuthentication: true })
     expect(status.find((item) => item.providerId === 'codex')).toMatchObject({ authentication: 'authenticated', readiness: 'ready' })
-    expect(calls.some((call) => call.args.join(' ') === 'login status')).toBe(true)
+    expect(calls.some((call) => call.args.join(' ') === '-c cli_auth_credentials_store=file login status')).toBe(true)
   })
 
   it('starts only the verified official login commands through the injected visible-terminal launcher', async () => {
@@ -163,18 +163,19 @@ describe('official CLI adapter discovery', () => {
     }), {
       resolver: trustedResolver,
       profileHome,
-      loginTerminal: { async launch(providerId, executable, args, env) { launches.push({ providerId, executable, args, ...(env ? { env } : {}) }); return true } },
+      loginTerminal: { async launch(providerId, executable, args, env) { launches.push({ providerId, executable, args, env }); return true } },
     })
     for (const providerId of ['codex', 'claude', 'agy'] as const) {
       await expect(adapterMap.get(providerId)!.beginLogin()).resolves.toMatchObject({ started: true })
     }
     expect(launches.map(({ providerId, executable, args }) => ({ providerId, executable, args }))).toEqual([
-      { providerId: 'codex', executable: 'codex', args: ['login', '--device-auth'] },
+      { providerId: 'codex', executable: 'codex', args: ['-c', 'cli_auth_credentials_store=file', 'login', '--device-auth'] },
       { providerId: 'claude', executable: 'claude', args: ['auth', 'login'] },
       { providerId: 'agy', executable: 'agy', args: ['login', '--no-browser'] },
     ])
     expect(launches[0].env).toMatchObject({ CODEX_HOME: profileHome('codex'), HOME: profileHome('codex') })
-    expect(launches[1].env).toBeUndefined()
+    expect(launches[1].env?.HOME).toBe(os.homedir())
+    expect(launches[1].env).not.toHaveProperty('OPENAI_API_KEY')
   })
 
   it('marks an unreadable or obsolete version unsupported without exposing stderr', async () => {
@@ -210,7 +211,7 @@ describe('Codex CLI pilot execution policy', () => {
     })).get('codex')!
     await expect(adapter.infer({ requestId: 'safe-request', prompt: '$(do-not-execute) --dangerously-bypass-approvals-and-sandbox' })).resolves.toEqual({ outputText: 'OK', inputTokens: 2, outputTokens: 1 })
     expect(observed).toBeDefined()
-    expect(observed!.args).toEqual(['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json', '-c', 'default_permissions="xyva_cli"', '-c', 'permissions.xyva_cli.extends=":read-only"', '-c', 'permissions.xyva_cli.filesystem.:root="deny"', '-c', 'permissions.xyva_cli.filesystem.:minimal="read"', '-c', 'permissions.xyva_cli.network.enabled=false', '-c', 'web_search="disabled"', '-c', 'agents.enabled=false', '-C', observed!.cwd, '-'])
+    expect(observed!.args).toEqual(['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json', '-c', 'cli_auth_credentials_store=file', '-c', 'default_permissions="xyva_cli"', '-c', 'permissions.xyva_cli.extends=":read-only"', '-c', 'permissions.xyva_cli.filesystem.:root="deny"', '-c', 'permissions.xyva_cli.filesystem.:minimal="read"', '-c', 'permissions.xyva_cli.network.enabled=false', '-c', 'web_search="disabled"', '-c', 'agents.enabled=false', '-C', observed!.cwd, '-'])
     expect(observed!.stdin).toBe('$(do-not-execute) --dangerously-bypass-approvals-and-sandbox')
     expect(observed!.env).not.toHaveProperty('OPENAI_API_KEY')
     expect(observed!.env.CODEX_HOME).toBe(path.join(os.tmpdir(), 'xyva-cli-test-profile-codex'))
@@ -243,7 +244,7 @@ describe('Codex CLI pilot execution policy', () => {
         await new Promise<void>((resolve) => { releaseVersion = resolve })
         return { exitCode: 0, stdout: 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
       }
-      if (input.args.join(' ') === 'login status') return { exitCode: 0, stdout: 'logged in', stderr: '', timedOut: false, cancelled: false }
+      if (input.args.join(' ') === '-c cli_auth_credentials_store=file login status') return { exitCode: 0, stdout: 'logged in', stderr: '', timedOut: false, cancelled: false }
       executionCalled = true
       return { exitCode: 0, stdout: '{"type":"item.completed","item":{"type":"agent_message","text":"unexpected"}}', stderr: '', timedOut: false, cancelled: false }
     })).get('codex')!

@@ -51,7 +51,7 @@ type AdapterDefinition = {
 }
 
 const DEFINITIONS: readonly AdapterDefinition[] = [
-  { providerId: 'codex', displayName: 'Codex CLI', command: 'codex', installCommand: 'npm install -g @openai/codex', loginArgs: ['login', '--device-auth'], authenticationArgs: ['login', 'status'], execution: 'codex' },
+  { providerId: 'codex', displayName: 'Codex CLI', command: 'codex', installCommand: 'npm install -g @openai/codex', loginArgs: ['-c', 'cli_auth_credentials_store=file', 'login', '--device-auth'], authenticationArgs: ['-c', 'cli_auth_credentials_store=file', 'login', 'status'], execution: 'codex' },
   { providerId: 'claude', displayName: 'Claude Code CLI', command: 'claude', installCommand: 'npm install -g @anthropic-ai/claude-code', loginArgs: ['auth', 'login'], authenticationArgs: ['auth', 'status'], execution: 'claude' },
   { providerId: 'agy', displayName: 'Google Antigravity CLI', command: 'agy', installCommand: 'Install Google Antigravity CLI using its official installer', loginArgs: ['login', '--no-browser'], authenticationArgs: ['login', '--status'], execution: 'agy' },
 ]
@@ -196,7 +196,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
       if (status.authentication === 'authenticated') return { started: false, detail: 'The provider CLI is already authenticated.' }
       const resolved = await this.resolver.resolve(this.definition.command)
       if (!resolved.trusted || !resolved.executablePath) return { started: false, detail: 'The provider CLI executable is not trusted.' }
-      const loginEnvironment = this.providerId === 'codex' ? providerEnvironment(this.providerId, resolved.executablePath, this.profileHome) : undefined
+      const loginEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
       const started = await this.loginTerminal.launch(this.providerId, resolved.executablePath, this.definition.loginArgs, loginEnvironment)
       if (started) this.lastLoginLaunchAt = Date.now()
       return started
@@ -322,6 +322,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
   private executionInvocation(taskDirectory: string, modelId?: string): readonly string[] {
     if (this.definition.execution === 'codex') {
       return ['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
+        '-c', 'cli_auth_credentials_store=file',
         '-c', 'default_permissions="xyva_cli"',
         '-c', 'permissions.xyva_cli.extends=":read-only"',
         '-c', 'permissions.xyva_cli.filesystem.:root="deny"',
