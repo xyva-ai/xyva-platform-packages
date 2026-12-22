@@ -196,7 +196,7 @@ providerCliCommand
 providerCliCommand
   .command('update')
   .description('Show consent-required update guidance; this agent never mutates global CLI installations')
-  .argument('[provider]', 'codex, claude, or gemini')
+  .argument('[provider]', 'codex, claude, or agy')
   .action(async (provider) => {
     if (provider !== undefined && !CLI_PROVIDER_IDS.includes(provider)) throw new Error('Unknown official CLI provider')
     const statuses = await new CliAdapterRegistry().status()
@@ -209,7 +209,7 @@ providerCliCommand
 providerCliCommand
   .command('grant')
   .description('Locally grant or revoke QA Studio access to one isolated official CLI adapter')
-  .argument('<provider>', 'codex, claude, or gemini')
+  .argument('<provider>', 'codex, claude, or agy')
   .requiredOption('--product <product>', 'Product receiving the local grant (qa-studio)')
   .option('--revoke', 'Revoke instead of grant')
   .option('--yes', 'Confirm this local bridge consent change')

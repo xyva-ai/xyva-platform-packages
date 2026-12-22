@@ -9,20 +9,34 @@ client.
 
 | Provider | Discovery | Synthetic adapter profile | Real product execution |
 | --- | --- | --- | --- |
-| Codex CLI | Secret-free version plus documented login-status probe | Fixed read-only `exec` arguments, stdin prompt, temporary work/home | Default deny pending provider operating-mode and device evidence |
-| Claude Code | Secret-free version plus `claude auth status --json` exit status | Fixed print/JSON/no-session/no-tool/restricted arguments, stdin prompt | Default deny pending provider operating-mode and device evidence |
-| Gemini CLI | Secret-free version probe only; auth remains unknown | Explicitly denied | Default deny pending no-tool/config/session evidence and provider approval |
+| Codex CLI | Secret-free version plus documented login-status probe | Fixed `exec` arguments, explicit custom read-only permission profile, and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; effective policy is checked on this macOS host, native Windows remains unaccepted |
+| Claude Code | Secret-free version plus documented JSON login status | Fixed print/JSON/no-session/no-tool/restricted arguments and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; provider operating mode and native device evidence remain unaccepted |
+| Google Antigravity CLI (`agy`) | Version, documented login status, and model list | Inference is blocked; native login and status remain available | No product inference until isolated native authentication and startup are verified against synthetic hooks and concurrent profile changes |
 
-The local test-mode switches are not a commercial entitlement. They exist only
-for synthetic fake-process tests. Inference profiles set a disposable home and
-never copy or inspect a provider session file. Consequently an existing human
-CLI login is intentionally not reused by this test route.
+The provider CLI bridge is default-off. Operators enable it with
+`XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE=1` and a persisted non-secret local
+product grant. Adapters use the authorized local user's native CLI profile;
+they do not copy, extract, or serialize credentials. Inference runs in a
+temporary working directory.
+
+AGY's supported headless command returns machine-readable JSON and accepts a
+model ID. Its official documentation places hooks in separate global,
+workspace, and plugin files and provides no documented session flag to disable
+all of those sources. XYVA's hook preflight cannot bind mutable profile files
+to process startup, so the Foundation rejects all AGY product inference even
+when preflight is clear. Discovery, status, and login remain available. A
+previous local low-effort Neon response is historical evidence only and does
+not establish a secure product boundary. QA Studio browser tests remain mocks.
 
 ## Consent and updates
 
 An execution request needs all of the following: the QA Studio bridge
-capability, local test-mode activation, a persisted non-secret per-provider
+capability, local bridge opt-in, a persisted non-secret per-provider
 grant, a supported local version, and an authenticated documented CLI status.
+The paired QA Studio session is the local consent surface for this persisted
+grant; it is not an additional Agent-side approval prompt. Pair only with a
+session trusted to administer provider grants. Every inference still needs a
+separate signed, workspace/request-bound portal grant.
 Cancelling a task remains allowed to its owning QA socket even if its grant is
 withdrawn, because cancellation can only reduce provider activity.
 
@@ -34,15 +48,23 @@ rollback, version pinning, and explicit operator consent.
 ## Non-negotiable restrictions
 
 - No OAuth/session-file extraction or token conversion.
-- No login, inference, installation, or update during discovery/doctor.
+- No login during discovery/doctor. An explicit QA Studio user action may open
+  only the provider's fixed official login command in a visible local terminal.
+- No inference, installation, or update during discovery/doctor.
+- No credentials, account names, device codes, or OAuth URLs are returned over
+  the QA Studio bridge.
 - No shell invocation, caller-controlled command arguments, working
   directories, or execution environment.
 - No provider output diagnostics or local paths reflected through the bridge.
 - No claim that hosted Windows Server evidence proves native Windows 11.
+- AGY product inference stays disabled until session-wide hook isolation and
+  concurrent profile-change resistance are established.
+- Claude Code's free Claude.ai plan does not include CLI access according to
+  Anthropic's current setup guide; no paid API use or automatic fallback.
 
 ## External gates
 
-Before this can be enabled beyond synthetic local testing, XYVA needs a
+Before customer release, XYVA needs a
 provider-approved commercial operating mode for each provider, an independent
 security review, a trusted native Windows 11 target, and a package-line release
 path into QA Studio. These gates are intentionally not bypassed in code.

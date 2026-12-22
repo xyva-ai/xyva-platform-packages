@@ -1,0 +1,70 @@
+import { createHash } from 'node:crypto'
+import type { AgentCredentials } from '../auth.js'
+import type { CliProviderIdV1 } from '@xyva/contracts'
+
+const MAX_GRANT_BYTES = 4_096
+const ENTITLEMENT_TIMEOUT_MS = 5_000
+const MAX_GRANT_LIFETIME_MS = 90_000
+const MAX_REDEEMED_GRANTS = 8_192
+const redeemedGrants = new Map<string, number>()
+const pendingGrants = new Set<string>()
+
+/** Ask the owning portal to verify the user/workspace grant with its signing key. */
+export async function validateProviderCliGrant(
+  credentials: AgentCredentials,
+  grant: string,
+  context: { providerId: CliProviderIdV1; requestId: string },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (typeof grant !== 'string' || Buffer.byteLength(grant, 'utf8') > MAX_GRANT_BYTES
+    || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(grant)) return false
+  let endpoint: URL
+  try {
+    endpoint = new URL('/api/agent/provider-cli/consume', credentials.portalUrl)
+    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+      || (endpoint.protocol !== 'https:' && !(process.env.NODE_ENV === 'test' && ['localhost', '127.0.0.1'].includes(endpoint.hostname)))) return false
+  } catch { return false }
+
+  const fingerprint = createHash('sha256').update(grant).digest('hex')
+  const now = Date.now()
+  for (const [usedFingerprint, expiresAt] of redeemedGrants) if (expiresAt <= now) redeemedGrants.delete(usedFingerprint)
+  if (redeemedGrants.has(fingerprint) || pendingGrants.has(fingerprint)
+    || redeemedGrants.size + pendingGrants.size >= MAX_REDEEMED_GRANTS) return false
+  pendingGrants.add(fingerprint)
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), ENTITLEMENT_TIMEOUT_MS)
+  timeout.unref?.()
+  const abort = () => controller.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${credentials.token}` },
+      body: JSON.stringify({ grant, ...context }),
+      signal: controller.signal,
+    })
+    if (!response.ok || response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') return false
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > MAX_GRANT_BYTES) return false
+    const value = JSON.parse(text) as Record<string, unknown>
+    const keys = Object.keys(value).sort()
+    if (keys.join(',') !== 'expiresAt,ok,providerId,requestId,workspaceId' || value.ok !== true
+      || value.providerId !== context.providerId || value.requestId !== context.requestId
+      || (value.workspaceId !== null && typeof value.workspaceId !== 'string')
+      || typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt)) return false
+    const checkedAt = Date.now()
+    if (value.expiresAt <= checkedAt || value.expiresAt > checkedAt + MAX_GRANT_LIFETIME_MS) return false
+    redeemedGrants.set(fingerprint, value.expiresAt)
+    return true
+  } catch {
+    return false
+  } finally {
+    pendingGrants.delete(fingerprint)
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+  }
+}

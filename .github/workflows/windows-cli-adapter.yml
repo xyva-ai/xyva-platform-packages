@@ -77,7 +77,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'GitHub-hosted runner required' }
           if ($env:XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE) { throw 'CLI test mode must not be inherited by CI' }
-          Get-Command codex, claude, gemini -ErrorAction SilentlyContinue | ForEach-Object { throw "Provider CLI must not be preinstalled: $($_.Name)" }
+          Get-Command codex, claude, agy -ErrorAction SilentlyContinue | ForEach-Object { throw "Provider CLI must not be preinstalled: $($_.Name)" }
           node --version
           npm --version
 

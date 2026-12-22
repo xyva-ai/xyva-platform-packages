@@ -14,6 +14,7 @@ import {
   loadConfig,
   resolveProviderRuntime,
   saveProviderConfiguration,
+  setQaCliProviderGrant,
   setFlowProviderGrant,
 } from '../../packages/agent/src/config.js'
 import { readPrivateFile, writePrivateFile } from '../../packages/agent/src/secure-store.js'
@@ -143,5 +144,16 @@ describe('agent provider configuration', () => {
     expect(() => deleteProviderConfiguration('openai')).toThrow(/refusing to overwrite/i)
     expect(fs.readFileSync(configPath, 'utf8')).toBe(malformed)
     expectPrivateFileProtection(configPath)
+  })
+
+  it('migrates a legacy Gemini CLI grant without granting AGY during the next config mutation', () => {
+    const directory = useIsolatedState()
+    const configPath = path.join(directory, 'config.json')
+    writePrivateFile(configPath, JSON.stringify({ qaCliProviderGrants: ['gemini'] }))
+
+    expect(loadConfig().qaCliProviderGrants).toEqual([])
+    setQaCliProviderGrant('codex', true)
+    expect(loadConfig().qaCliProviderGrants).toEqual(['codex'])
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).qaCliProviderGrants).toEqual(['codex'])
   })
 })

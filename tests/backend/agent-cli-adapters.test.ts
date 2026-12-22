@@ -5,7 +5,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { createCliAdapters } from '../../packages/agent/src/providers/cli-adapters.js'
+import { createCliAdapters, isAgyHookPreflightClear } from '../../packages/agent/src/providers/cli-adapters.js'
 import { TrustedCliCommandResolver } from '../../packages/agent/src/providers/cli-command-resolver.js'
 import { CliProcessManager } from '../../packages/agent/src/providers/cli-process-manager.js'
 import { SpawnCliProcessRunner } from '../../packages/agent/src/providers/cli-process-runner.js'
@@ -14,12 +14,15 @@ import type { CliCommandResolver, CliProcessRunner } from '../../packages/agent/
 
 const originalTestMode = process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE
 const originalProviderTestMode = process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE
+const originalNodeEnv = process.env.NODE_ENV
 
 afterEach(() => {
   if (originalTestMode === undefined) delete process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE
   else process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = originalTestMode
   if (originalProviderTestMode === undefined) delete process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE
   else process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = originalProviderTestMode
+  if (originalNodeEnv === undefined) delete process.env.NODE_ENV
+  else process.env.NODE_ENV = originalNodeEnv
 })
 
 function fakeRunner(handler: (input: Parameters<CliProcessRunner['run']>[0]) => Awaited<ReturnType<CliProcessRunner['run']>>): CliProcessRunner {
@@ -36,10 +39,13 @@ function adapters(runner: CliProcessRunner, processes = new CliProcessManager())
 
 function readyDiscoveryResult(input: Parameters<CliProcessRunner['run']>[0]) {
   if (input.args.length === 1 && input.args[0] === '--version') {
-    return { exitCode: 0, stdout: input.command === 'claude' ? 'claude 2.1.259' : input.command === 'gemini' ? 'gemini 0.64.0' : 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
+    return { exitCode: 0, stdout: input.command === 'claude' ? 'claude 2.1.259' : input.command === 'agy' ? '1.6.1' : 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
   }
-  if (input.args.join(' ') === 'login status' || input.args.join(' ') === 'auth status --json') {
-    return { exitCode: 0, stdout: 'logged in', stderr: '', timedOut: false, cancelled: false }
+  if (input.args.join(' ') === 'login status' || input.args.join(' ') === 'auth status --json' || input.args.join(' ') === 'login --status') {
+    return { exitCode: 0, stdout: input.command === 'claude' ? JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) : 'logged in', stderr: '', timedOut: false, cancelled: false }
+  }
+  if (input.args.join(' ') === 'auth status') {
+    return { exitCode: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }), stderr: '', timedOut: false, cancelled: false }
   }
   return null
 }
@@ -66,13 +72,57 @@ async function expectProcessToStop(pid: number, timeoutMs = 2_000): Promise<void
 }
 
 describe('official CLI adapter discovery', () => {
+  it('does not let provider test flags unlock inference in a production process', async () => {
+    process.env.NODE_ENV = 'production'
+    process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
+    let processStarted = false
+    const adapter = adapters(fakeRunner(async () => {
+      processStarted = true
+      return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false }
+    })).get('codex')!
+    await expect(adapter.infer({ requestId: 'production-test-flag', prompt: 'synthetic' })).rejects.toThrow('disabled pending compliance approval')
+    expect(processStarted).toBe(false)
+  })
+
+  it('lists only validated AGY model IDs from the official models command', async () => {
+    let observed: Parameters<CliProcessRunner['run']>[0] | undefined
+    const adapter = adapters(fakeRunner(async (input) => {
+      observed = input
+      return { exitCode: 0, stdout: 'gemini-4-neon-high Gemini Neon (High)\ngemini-4-carbon-medium Gemini Carbon (Medium)\nclaude-sonnet-5-5-low Claude Sonnet (Low)\ngemini-4-neon-high duplicate\nnot-a-model unsupported\n', stderr: '', timedOut: false, cancelled: false }
+    })).get('agy')!
+    await expect(adapter.listModels()).resolves.toEqual(['gemini-4-neon-high', 'gemini-4-carbon-medium', 'claude-sonnet-5-5-low'])
+    expect(observed?.args).toEqual(['models'])
+    expect(observed?.maxOutputBytes).toBe(16_384)
+  })
+
+  it('fails closed when global, workspace, or installed-plugin AGY hooks are present', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-agy-hooks-'))
+    try {
+      expect(isAgyHookPreflightClear(root)).toBe(true)
+      const globalConfig = path.join(root, '.gemini', 'config')
+      await fs.mkdir(globalConfig, { recursive: true })
+      const workspace = path.join(root, 'workspace')
+      await fs.mkdir(path.join(workspace, '.agents'), { recursive: true })
+      await fs.writeFile(path.join(workspace, '.agents', 'hooks.json'), '{}')
+      expect(isAgyHookPreflightClear(root, workspace)).toBe(false)
+      await fs.rm(path.join(workspace, '.agents', 'hooks.json'))
+      await fs.writeFile(path.join(globalConfig, 'hooks.json'), '{}')
+      expect(isAgyHookPreflightClear(root)).toBe(false)
+      await fs.rm(path.join(globalConfig, 'hooks.json'))
+      const plugin = path.join(globalConfig, 'plugins', 'custom')
+      await fs.mkdir(plugin, { recursive: true })
+      await fs.writeFile(path.join(plugin, 'hooks.json'), '{}')
+      expect(isAgyHookPreflightClear(root)).toBe(false)
+    } finally { await fs.rm(root, { recursive: true, force: true }) }
+  })
+
   it('discovers each supported CLI without prompts, model calls, or credential reads', async () => {
     const calls: Parameters<CliProcessRunner['run']>[0][] = []
     const adapterMap = adapters(fakeRunner(async (input) => {
       calls.push(input)
       if (input.command === 'codex' && input.args.join(' ') === '--version') return { exitCode: 0, stdout: 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
       if (input.command === 'codex') return { exitCode: 0, stdout: 'Logged in', stderr: '', timedOut: false, cancelled: false }
-      if (input.command === 'gemini') return { exitCode: 0, stdout: '0.64.0', stderr: '', timedOut: false, cancelled: false }
+      if (input.command === 'agy') return { exitCode: 0, stdout: '1.6.1', stderr: '', timedOut: false, cancelled: false }
       return { exitCode: 1, stdout: '', stderr: 'not found', timedOut: false, cancelled: false }
     }))
 
@@ -80,7 +130,7 @@ describe('official CLI adapter discovery', () => {
     expect(status).toMatchObject([
       { providerId: 'codex', installed: true, executable: true, version: { installedVersion: '0.162.1', supported: true }, authentication: 'not_checked', readiness: 'authentication_unknown' },
       { providerId: 'claude', installed: false, readiness: 'unavailable' },
-      { providerId: 'gemini', installed: true, executable: true, version: { installedVersion: '0.64.0', supported: true } },
+      { providerId: 'agy', installed: true, executable: true, version: { installedVersion: '1.6.1', supported: true } },
     ])
     expect(calls.every((call) => call.args.join(' ') === '--version')).toBe(true)
     expect(calls.every((call) => call.stdin === undefined)).toBe(true)
@@ -95,6 +145,29 @@ describe('official CLI adapter discovery', () => {
     const status = await new CliAdapterRegistry(adapterMap).status({ checkAuthentication: true })
     expect(status.find((item) => item.providerId === 'codex')).toMatchObject({ authentication: 'authenticated', readiness: 'ready' })
     expect(calls.some((call) => call.args.join(' ') === 'login status')).toBe(true)
+  })
+
+  it('starts only the verified official login commands through the injected visible-terminal launcher', async () => {
+    const launches: Array<{ providerId: string; executable: string; args: readonly string[] }> = []
+    const adapterMap = createCliAdapters(fakeRunner(async (input) => {
+      if (input.args.length === 1 && input.args[0] === '--version') {
+        return { exitCode: 0, stdout: input.command === 'claude' ? 'claude 2.1.259' : input.command === 'agy' ? '1.6.1' : 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
+      }
+      return input.command === 'claude'
+        ? { exitCode: 1, stdout: JSON.stringify({ loggedIn: false, authMethod: 'none' }), stderr: '', timedOut: false, cancelled: false }
+        : { exitCode: 1, stdout: '', stderr: input.command === 'agy' ? 'Error: not signed in; run agy login' : 'Not logged in', timedOut: false, cancelled: false }
+    }), {
+      resolver: trustedResolver,
+      loginTerminal: { async launch(providerId, executable, args) { launches.push({ providerId, executable, args }); return true } },
+    })
+    for (const providerId of ['codex', 'claude', 'agy'] as const) {
+      await expect(adapterMap.get(providerId)!.beginLogin()).resolves.toMatchObject({ started: true })
+    }
+    expect(launches).toEqual([
+      { providerId: 'codex', executable: 'codex', args: ['login', '--device-auth'] },
+      { providerId: 'claude', executable: 'claude', args: ['auth', 'login'] },
+      { providerId: 'agy', executable: 'agy', args: ['login'] },
+    ])
   })
 
   it('marks an unreadable or obsolete version unsupported without exposing stderr', async () => {
@@ -114,9 +187,10 @@ describe('Codex CLI pilot execution policy', () => {
     await expect(adapter.infer({ prompt: 'hello' })).rejects.toThrow('disabled pending compliance approval')
   })
 
-  it('uses fixed, shell-free Codex arguments, stdin prompt input, a disposable directory and read-only sandbox', async () => {
+  it('uses fixed Codex arguments, stdin prompt, deny-root permission profile and disabled tools/network', async () => {
     process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
     let observed: Parameters<CliProcessRunner['run']>[0] | undefined
+    process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
     const adapter = adapters(fakeRunner(async (input) => {
       const discovery = readyDiscoveryResult(input)
       if (discovery) return discovery
@@ -129,15 +203,15 @@ describe('Codex CLI pilot execution policy', () => {
     })).get('codex')!
     await expect(adapter.infer({ requestId: 'safe-request', prompt: '$(do-not-execute) --dangerously-bypass-approvals-and-sandbox' })).resolves.toEqual({ outputText: 'OK', inputTokens: 2, outputTokens: 1 })
     expect(observed).toBeDefined()
-    expect(observed!.args).toEqual(['exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', '--skip-git-repo-check', '--json', '-C', observed!.cwd, '-'])
-    expect(observed!.stdin).toContain('--dangerously-bypass-approvals-and-sandbox')
-    expect(observed!.stdin).not.toBe(observed!.args.join(' '))
+    expect(observed!.args).toEqual(['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json', '-c', 'default_permissions="xyva_cli"', '-c', 'permissions.xyva_cli.extends=":read-only"', '-c', 'permissions.xyva_cli.filesystem.:root="deny"', '-c', 'permissions.xyva_cli.filesystem.:minimal="read"', '-c', 'permissions.xyva_cli.network.enabled=false', '-c', 'web_search="disabled"', '-c', 'agents.enabled=false', '-C', observed!.cwd, '-'])
+    expect(observed!.stdin).toBe('$(do-not-execute) --dangerously-bypass-approvals-and-sandbox')
     expect(observed!.env).not.toHaveProperty('OPENAI_API_KEY')
   })
 
   it('propagates cancellation to the process runner and normalizes the error', async () => {
     process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
     const controller = new AbortController()
+    process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
     const adapter = adapters(fakeRunner(async (input) => {
       const discovery = readyDiscoveryResult(input)
       if (discovery) return discovery
@@ -174,10 +248,12 @@ describe('Codex CLI pilot execution policy', () => {
 })
 
 describe('provider-specific official CLI execution profiles', () => {
-  it('runs Claude only behind the explicit local test gate with fixed no-tool arguments and an isolated home', async () => {
+  it('runs Claude with fixed no-tool arguments and the native authentication profile', async () => {
     process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
+    const calls: Parameters<CliProcessRunner['run']>[0][] = []
     let observed: Parameters<CliProcessRunner['run']>[0] | undefined
     const adapter = adapters(fakeRunner(async (input) => {
+      calls.push(input)
       const discovery = readyDiscoveryResult(input)
       if (discovery) return discovery
       observed = input
@@ -188,38 +264,136 @@ describe('provider-specific official CLI execution profiles', () => {
     expect(observed!.args).toEqual(['-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', '--disallowedTools', 'mcp__*', '--restricted', '--permission-prompts', 'none'])
     expect(observed!.stdin).toContain('never put this in argv')
     expect(observed!.args.join(' ')).not.toContain('never put this in argv')
-    expect(observed!.env.HOME).toBe(observed!.cwd)
+    expect(observed!.env.HOME).toBe(os.homedir())
+    const authProbe = calls.find((input) => input.args.join(' ') === 'auth status')
+    expect(authProbe).toBeDefined()
+    for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
+      expect(authProbe!.env[key]).toBe(observed!.env[key])
+    }
+    expect(observed!.env.HOME).not.toBe(observed!.cwd)
+    if (process.platform === 'win32') {
+      expect(observed!.env.USERPROFILE).toBe(os.homedir())
+      expect(observed!.env.APPDATA).toBe(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'))
+      expect(observed!.env.LOCALAPPDATA).toBe(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'))
+    }
     expect(observed!.env).not.toHaveProperty('ANTHROPIC_API_KEY')
   })
 
-  it('uses Gemini headless plan mode only in synthetic test mode while the product bridge remains default-deny', async () => {
+  it('uses AGY noninteractive mode with explicit deny-all tool permissions and an isolated workspace', async () => {
     process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
     let observed: Parameters<CliProcessRunner['run']>[0] | undefined
     const adapter = adapters(fakeRunner(async (input) => {
       const discovery = readyDiscoveryResult(input)
       if (discovery) return discovery
       observed = input
-      return { exitCode: 0, stdout: JSON.stringify({ response: 'Gemini OK', stats: { input_tokens: 2, output_tokens: 1 } }), stderr: '', timedOut: false, cancelled: false }
-    })).get('gemini')!
-    await expect(adapter.infer({ requestId: 'gemini-safe-request', prompt: 'synthetic prompt' })).resolves.toEqual({ outputText: 'Gemini OK', inputTokens: 2, outputTokens: 1 })
-    expect(observed?.args).toEqual(['--output-format', 'json', '--approval-mode', 'plan', '--sandbox'])
-    expect(observed?.stdin).toBe('synthetic prompt')
-    expect(observed?.env.HOME).toBe(observed?.cwd)
+      return { exitCode: 0, stdout: JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'AGY OK', usage: { input_tokens: 2, output_tokens: 1 } } }), stderr: '', timedOut: false, cancelled: false }
+    })).get('agy')!
+    await expect(adapter.infer({ requestId: 'agy-safe-request', prompt: 'synthetic prompt' })).resolves.toEqual({ outputText: 'AGY OK', inputTokens: 2, outputTokens: 1 })
+    expect(observed?.args?.slice(0, 9)).toEqual(['--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--settings', expect.any(String), '--no-server'])
+    const settingsIndex = observed?.args.indexOf('--settings') ?? -1
+    expect(JSON.parse(observed!.args[settingsIndex + 1]!)).toEqual({ permissions: { deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)', 'unsandboxed(*)'] } })
+    expect(observed?.args).toContain('--no-server')
+    expect(JSON.parse(observed!.stdin!)).toEqual({ event: 'user', message: { content: 'synthetic prompt' } })
+    expect(observed?.args.join(' ')).not.toContain('synthetic prompt')
+    expect(observed?.env.HOME).toBe(os.homedir())
     expect(observed?.env).not.toHaveProperty('GOOGLE_API_KEY')
   })
 
-  it('reports a documented Claude login-status failure as login_required without reflecting diagnostics', async () => {
+  it('rejects oversized AGY prompts before placing them on the Windows process command line', async () => {
+    process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
+    let executionStarted = false
+    const adapter = adapters(fakeRunner(async (input) => {
+      const discovery = readyDiscoveryResult(input)
+      if (discovery) return discovery
+      executionStarted = true
+      return { exitCode: 0, stdout: JSON.stringify({ response: 'unexpected' }), stderr: '', timedOut: false, cancelled: false }
+    })).get('agy')!
+    await expect(adapter.infer({ requestId: 'agy-long-prompt', prompt: 'x'.repeat(8 * 1024 + 1) })).rejects.toThrow('Invalid CLI inference request')
+    expect(executionStarted).toBe(false)
+  })
+
+  it('does not start discovery or inference for an already-aborted request', async () => {
+    process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
+    const controller = new AbortController()
+    controller.abort()
+    let started = false
+    const adapter = adapters(fakeRunner(async () => {
+      started = true
+      return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false }
+    })).get('codex')!
+    await expect(adapter.infer({ prompt: 'safe', signal: controller.signal })).rejects.toThrow('cancelled')
+    expect(started).toBe(false)
+  })
+
+  it('passes an explicitly validated model ID as a separate CLI argument', async () => {
+    process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
+    let observed: Parameters<CliProcessRunner['run']>[0] | undefined
+    const adapter = adapters(fakeRunner(async (input) => {
+      const discovery = readyDiscoveryResult(input)
+      if (discovery) return discovery
+      observed = input
+      return { exitCode: 0, stdout: JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'AGY model OK' } }), stderr: '', timedOut: false, cancelled: false }
+    })).get('agy')!
+    await adapter.infer({ requestId: 'agy-model-request', prompt: 'synthetic', modelId: 'gemini-4-neon-high' })
+    expect(observed?.args).toContain('--model')
+    expect(observed?.args).toContain('gemini-4-neon-high')
+    expect(observed?.stdin).toContain('"content":"synthetic"')
+    expect(observed?.args.join(' ')).not.toContain('synthetic')
+  })
+
+  it('keeps an ambiguous Claude login-status failure unknown without reflecting diagnostics', async () => {
     const adapter = adapters(fakeRunner(async (input) => input.args[0] === '--version'
       ? { exitCode: 0, stdout: 'claude 2.1.259', stderr: '', timedOut: false, cancelled: false }
       : { exitCode: 1, stdout: '', stderr: 'credential=/private/value', timedOut: false, cancelled: false }
     )).get('claude')!
     const status = await adapter.discover(undefined, { checkAuthentication: true })
-    expect(status).toMatchObject({ authentication: 'not_authenticated', readiness: 'login_required' })
+    expect(status).toMatchObject({ authentication: 'unavailable', readiness: 'authentication_unknown' })
     expect(JSON.stringify(status)).not.toContain('/private/value')
   })
 })
 
 describe('trusted command and request lifecycle policy', () => {
+  it('passes a restricted PATH to discovery instead of inheriting ambient helper directories', async () => {
+    const originalPath = process.env.PATH
+    const poison = path.join(os.tmpdir(), 'xyva-untrusted-cli-helper-dir')
+    const calls: Parameters<CliProcessRunner['run']>[0][] = []
+    process.env.PATH = `${poison}${path.delimiter}${originalPath || ''}`
+    try {
+      const resolver: CliCommandResolver = {
+        async resolve(command) { return { command, executablePath: process.execPath, installationKind: 'system', trusted: true, detail: 'test fixture' } },
+      }
+      const adapterMap = createCliAdapters(fakeRunner(async (input) => {
+        calls.push(input)
+        return readyDiscoveryResult(input) || { exitCode: 1, stdout: '', stderr: '', timedOut: false, cancelled: false }
+      }), { resolver })
+      await new CliAdapterRegistry(adapterMap).status()
+      expect(calls.length).toBeGreaterThan(0)
+      for (const call of calls) {
+        expect((call.env.PATH || '').split(path.delimiter)).toContain(path.dirname(process.execPath))
+        expect((call.env.PATH || '').split(path.delimiter)).not.toContain(poison)
+      }
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('resolves an nvm-style CLI symlink with the agent Node runtime on the restricted PATH', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-nvm-home-'))
+    try {
+      const versionRoot = path.join(home, '.nvm', 'versions', 'node', 'v22-test')
+      const binDir = path.join(versionRoot, 'bin')
+      const cli = path.join(versionRoot, 'lib', 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js')
+      await fs.mkdir(path.dirname(cli), { recursive: true })
+      await fs.mkdir(binDir, { recursive: true })
+      await fs.writeFile(cli, '#!/usr/bin/env node\nconsole.log("claude 2.1.259")\n', { mode: 0o755 })
+      await fs.symlink(cli, path.join(binDir, 'claude'))
+      const resolver = new TrustedCliCommandResolver({ env: { PATH: binDir }, cwd: process.cwd(), homeDir: home, platform: process.platform })
+      const status = await new CliAdapterRegistry(createCliAdapters(new SpawnCliProcessRunner(), { resolver })).status()
+      expect(status.find((item) => item.providerId === 'claude')).toMatchObject({ installed: true, version: { installedVersion: '2.1.259', supported: true } })
+    } finally { await fs.rm(home, { recursive: true, force: true }) }
+  })
+
   it('rejects PATH hijacking from a temporary directory before the runner is called', async () => {
     process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-hijack-'))
@@ -295,6 +469,27 @@ describe('spawn process boundary', () => {
     expect(result.timedOut).toBe(true)
   })
 
+  it('settles cancellation and releases a child that ignores graceful termination', async () => {
+    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-force-settle-'))
+    try {
+      const readyFile = path.join(temporary, 'ready.pid')
+      const childCode = `const fs = require('node:fs'); process.on('SIGTERM', () => {}); fs.writeFileSync(${JSON.stringify(readyFile)}, String(process.pid)); setInterval(() => {}, 10000);`
+      const controller = new AbortController()
+      const pending = new SpawnCliProcessRunner().run({
+        command: process.execPath, args: ['-e', childCode], cwd: temporary,
+        env: { PATH: process.env.PATH }, timeoutMs: 10_000, maxOutputBytes: 1024,
+        signal: controller.signal,
+      })
+      const pid = await waitForRecordedPid(readyFile)
+      const cancelledAt = Date.now()
+      controller.abort()
+      const result = await pending
+      expect(result.cancelled).toBe(true)
+      expect(Date.now() - cancelledAt).toBeLessThan(4_000)
+      await expectProcessToStop(pid)
+    } finally { await fs.rm(temporary, { recursive: true, force: true }) }
+  }, 8_000)
+
   it.skipIf(process.platform === 'win32')('terminates the POSIX process group created by a timed-out parent', async () => {
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-process-group-'))
     try {
@@ -304,6 +499,20 @@ describe('spawn process boundary', () => {
         command: process.execPath, args: ['-e', childCode], cwd: temporary, env: { PATH: process.env.PATH }, timeoutMs: 250, maxOutputBytes: 1024,
       })
       expect(result.timedOut).toBe(true)
+      const pid = await waitForRecordedPid(pidFile)
+      await expectProcessToStop(pid)
+    } finally { await fs.rm(temporary, { recursive: true, force: true }) }
+  })
+
+  it.skipIf(process.platform === 'win32')('cleans up a helper left behind by a normally exiting parent', async () => {
+    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-normal-exit-group-'))
+    try {
+      const pidFile = path.join(temporary, 'child.pid')
+      const childCode = `const { spawn } = require('node:child_process'); const fs = require('node:fs'); const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' }); fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); process.exit(0);`
+      const result = await new SpawnCliProcessRunner().run({
+        command: process.execPath, args: ['-e', childCode], cwd: temporary, env: { PATH: process.env.PATH }, timeoutMs: 2_000, maxOutputBytes: 1024,
+      })
+      expect(result.exitCode).toBe(0)
       const pid = await waitForRecordedPid(pidFile)
       await expectProcessToStop(pid)
     } finally { await fs.rm(temporary, { recursive: true, force: true }) }

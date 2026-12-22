@@ -6,6 +6,7 @@ import { CliVersionManager } from './cli-version-manager.js'
 import { TrustedCliCommandResolver } from './cli-command-resolver.js'
 import { CliProcessManager } from './cli-process-manager.js'
 import { SpawnCliProcessRunner } from './cli-process-runner.js'
+import { NativeCliLoginTerminalLauncher, type CliLoginTerminalLauncher } from './cli-login-terminal.js'
 import type {
   CliCommandResolver,
   CliDiscoveryOptions,
@@ -17,11 +18,26 @@ import type {
   CliProviderId,
   CliVersionStatus,
 } from './cli-types.js'
+import { isQaCliProviderGranted } from '../config.js'
 
 const MAX_PROMPT_BYTES = 32 * 1024
 const MAX_OUTPUT_BYTES = 256 * 1024
 const DISCOVERY_TIMEOUT_MS = 5_000
 const INFERENCE_TIMEOUT_MS = 60_000
+const AGY_DENIED_TOOL_PERMISSIONS = [
+  'command(*)', 'read_file(*)', 'write_file(*)',
+  'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)',
+  'unsandboxed(*)',
+] as const
+const AUTHORIZED_REQUEST = Symbol('foundation-authorized-cli-request')
+type InternalCliInferenceRequest = CliInferenceRequest & { [AUTHORIZED_REQUEST]?: true }
+
+/** Trusted Foundation entry point. Call only after product, workspace and local grant checks. */
+export function inferAuthorizedCli(adapter: CliProviderAdapter, request: CliInferenceRequest): Promise<CliInferenceResult> {
+  if (!isCliProviderExecutionSupported(adapter.providerId)) return Promise.reject(new Error('CLI provider execution is not safely supported'))
+  if (!isQaCliProviderGranted(adapter.providerId)) return Promise.reject(new Error('CLI provider is not locally granted'))
+  return adapter.infer(Object.assign({ ...request }, { [AUTHORIZED_REQUEST]: true }) as InternalCliInferenceRequest)
+}
 
 type AdapterDefinition = {
   providerId: CliProviderId
@@ -30,25 +46,40 @@ type AdapterDefinition = {
   installCommand: string
   loginArgs: readonly string[] | null
   authenticationArgs: readonly string[] | null
-  execution: 'codex' | 'claude' | 'gemini'
+  execution: 'codex' | 'claude' | 'agy'
 }
 
 const DEFINITIONS: readonly AdapterDefinition[] = [
   { providerId: 'codex', displayName: 'Codex CLI', command: 'codex', installCommand: 'npm install -g @openai/codex', loginArgs: ['login', '--device-auth'], authenticationArgs: ['login', 'status'], execution: 'codex' },
-  { providerId: 'claude', displayName: 'Claude Code CLI', command: 'claude', installCommand: 'npm install -g @anthropic-ai/claude-code', loginArgs: null, authenticationArgs: ['auth', 'status', '--json'], execution: 'claude' },
-  // Gemini has a fixed headless read-only profile, but the bridge gate below
-  // remains disabled until independent sandbox and compliance evidence exists.
-  { providerId: 'gemini', displayName: 'Gemini CLI', command: 'gemini', installCommand: 'npm install -g @google/gemini-cli', loginArgs: null, authenticationArgs: null, execution: 'gemini' },
+  { providerId: 'claude', displayName: 'Claude Code CLI', command: 'claude', installCommand: 'npm install -g @anthropic-ai/claude-code', loginArgs: ['auth', 'login'], authenticationArgs: ['auth', 'status'], execution: 'claude' },
+  { providerId: 'agy', displayName: 'Google Antigravity CLI', command: 'agy', installCommand: 'Install Google Antigravity CLI using its official installer', loginArgs: ['login', '--no-browser'], authenticationArgs: ['login', '--status'], execution: 'agy' },
 ]
 
-function safeEnvironment(isolatedHome?: string): NodeJS.ProcessEnv {
+function safeEnvironment(isolatedHome?: string, trustedExecutablePath?: string): NodeJS.ProcessEnv {
   const keys = process.platform === 'win32'
     ? ['PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'LANG']
     : ['PATH', 'TMPDIR', 'LANG']
-  const env = Object.fromEntries(keys.flatMap((key) => process.env[key] ? [[key, process.env[key]]] : []))
+  const trustedDirs = trustedExecutablePath
+    ? process.platform === 'win32'
+      ? [path.dirname(process.execPath), path.dirname(trustedExecutablePath), path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32')]
+      : [path.dirname(process.execPath), path.dirname(trustedExecutablePath), '/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin']
+    : []
+  const env = Object.fromEntries(keys.flatMap((key) => key === 'PATH'
+    ? [[key, [...new Set(trustedDirs)].join(path.delimiter)]]
+    : process.env[key] ? [[key, process.env[key]]] : []))
   if (!isolatedHome) return env
   return process.platform === 'win32'
-    ? { ...env, USERPROFILE: isolatedHome, APPDATA: isolatedHome, LOCALAPPDATA: isolatedHome, HOME: isolatedHome }
+    ? {
+      ...env,
+      USERPROFILE: isolatedHome,
+      APPDATA: path.resolve(isolatedHome) === path.resolve(os.homedir()) && process.env.APPDATA
+        ? process.env.APPDATA
+        : path.join(isolatedHome, 'AppData', 'Roaming'),
+      LOCALAPPDATA: path.resolve(isolatedHome) === path.resolve(os.homedir()) && process.env.LOCALAPPDATA
+        ? process.env.LOCALAPPDATA
+        : path.join(isolatedHome, 'AppData', 'Local'),
+      HOME: isolatedHome,
+    }
     : { ...env, HOME: isolatedHome, XDG_CONFIG_HOME: path.join(isolatedHome, '.config'), XDG_CACHE_HOME: path.join(isolatedHome, '.cache') }
 }
 
@@ -64,13 +95,43 @@ function codeFailure(result: { timedOut: boolean; cancelled: boolean; outputLimi
   return result.exitCode === null ? 'unavailable' : 'failed'
 }
 
+function safeDiagnostic(value: string): string {
+  return value.replace(/(?:sk-[A-Za-z0-9_-]{12,}|ya29\.[A-Za-z0-9_-]+|Bearer\s+\S+)/giu, '[redacted]')
+    .replace(/[\r\n\t]+/gu, ' ').slice(0, 240)
+}
+
+function hookPathPresentOrUnreadable(target: string): boolean {
+  try {
+    fs.lstatSync(target)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
+/** Fail closed when a documented AGY hook location exists or cannot be inspected. */
+export function isAgyHookPreflightClear(homeDirectory = os.homedir(), workspaceDirectory?: string): boolean {
+  try {
+    if (hookPathPresentOrUnreadable(path.join(homeDirectory, '.gemini', 'config', 'hooks.json'))) return false
+    if (workspaceDirectory && hookPathPresentOrUnreadable(path.join(workspaceDirectory, '.agents', 'hooks.json'))) return false
+    const pluginRoot = path.join(homeDirectory, '.gemini', 'config', 'plugins')
+    let entries: fs.Dirent[]
+    try { entries = fs.readdirSync(pluginRoot, { withFileTypes: true }) }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
+    return entries.every((entry) => !entry.isSymbolicLink() && (!entry.isDirectory() || !hookPathPresentOrUnreadable(path.join(pluginRoot, entry.name, 'hooks.json'))))
+  } catch { return false }
+}
+
 export class GenericCliAdapter implements CliProviderAdapter {
+  private lastLoginLaunchAt = 0
+  private loginLaunchInFlight = false
   public constructor(
     private readonly definition: AdapterDefinition,
     private readonly runner: CliProcessRunner = new SpawnCliProcessRunner(),
     private readonly versions: CliVersionManager = new CliVersionManager(),
     private readonly resolver: CliCommandResolver = new TrustedCliCommandResolver(),
     private readonly processes: CliProcessManager = new CliProcessManager(),
+    private readonly loginTerminal: CliLoginTerminalLauncher = new NativeCliLoginTerminalLauncher(),
   ) {}
 
   public get providerId(): CliProviderId { return this.definition.providerId }
@@ -82,7 +143,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
     }
     const result = await this.runner.run({
       command: resolved.executablePath,
-      args: ['--version'], cwd: os.tmpdir(), env: safeEnvironment(), signal, timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 4_096,
+      args: ['--version'], cwd: os.tmpdir(), env: safeEnvironment(undefined, resolved.executablePath), signal, timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 4_096,
     })
     const installedVersion = result.exitCode === 0 && !result.timedOut && !result.cancelled
       ? versionFromOutput(`${result.stdout}\n${result.stderr}`)
@@ -108,21 +169,51 @@ export class GenericCliAdapter implements CliProviderAdapter {
   public async getReadiness(): Promise<CliDiscoveryStatus> { return this.discover(undefined, { checkAuthentication: true }) }
 
   public async beginLogin(): Promise<{ started: boolean; detail: string }> {
-    // Device authentication is interactive; a non-TTY agent must never start or alter a user session.
-    return { started: false, detail: 'Interactive CLI login is disabled pending a separately approved TTY/device-code flow.' }
+    if (!this.definition.loginArgs) return { started: false, detail: 'This provider does not expose a verified login command.' }
+    if (this.loginLaunchInFlight) return { started: false, detail: 'A provider login launch is already in progress.' }
+    if (Date.now() - this.lastLoginLaunchAt < 30_000) return { started: false, detail: 'A provider login was opened recently; wait before starting another.' }
+    this.loginLaunchInFlight = true
+    try {
+      const status = await this.discover(undefined, { checkAuthentication: true })
+      if (!status.installed || !status.version.supported) return { started: false, detail: 'The provider CLI is unavailable or unsupported.' }
+      if (status.authentication === 'authenticated') return { started: false, detail: 'The provider CLI is already authenticated.' }
+      const resolved = await this.resolver.resolve(this.definition.command)
+      if (!resolved.trusted || !resolved.executablePath) return { started: false, detail: 'The provider CLI executable is not trusted.' }
+      const started = await this.loginTerminal.launch(this.providerId, resolved.executablePath, this.definition.loginArgs)
+      if (started) this.lastLoginLaunchAt = Date.now()
+      return started
+        ? { started: true, detail: 'The official provider CLI login was opened in the local terminal.' }
+        : { started: false, detail: 'No supported local terminal could be opened.' }
+    } finally { this.loginLaunchInFlight = false }
   }
 
-  public async listModels(): Promise<string[]> { return [] }
+  public async listModels(): Promise<string[]> {
+    if (this.definition.execution !== 'agy') return []
+    const resolved = await this.resolver.resolve(this.definition.command)
+    if (!resolved.trusted || !resolved.executablePath) return []
+    const result = await this.runner.run({
+      command: resolved.executablePath, args: ['models'], cwd: os.tmpdir(),
+      env: safeEnvironment(os.homedir(), resolved.executablePath),
+      timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 16_384,
+    })
+    if (result.exitCode !== 0 || result.timedOut || result.cancelled || result.outputLimitExceeded) return []
+    return [...new Set(result.stdout.split(/\r?\n/u).map((line) => line.trim().split(/\s+/u)[0]).filter((model) => /^(?:gemini|claude)-[A-Za-z0-9._:-]{1,120}$/u.test(model)))].slice(0, 64)
+  }
 
   public async infer(request: CliInferenceRequest): Promise<CliInferenceResult> {
-    if (process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE !== '1'
-      && !(this.providerId === 'codex' && process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE === '1')) {
+    const adapterTestMode = process.env.NODE_ENV === 'test' && (
+      process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE === '1'
+      || (this.providerId === 'codex' && process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE === '1')
+    )
+    if ((request as InternalCliInferenceRequest)[AUTHORIZED_REQUEST] !== true && !adapterTestMode) {
       throw new Error(`${this.definition.displayName} inference is disabled pending compliance approval`)
     }
-    if (typeof request.prompt !== 'string' || !request.prompt.trim() || Buffer.byteLength(request.prompt, 'utf8') > MAX_PROMPT_BYTES) {
+    if (typeof request.prompt !== 'string' || !request.prompt.trim() || request.prompt.includes('\0') || Buffer.byteLength(request.prompt, 'utf8') > (this.definition.execution === 'agy' ? 8 * 1024 : MAX_PROMPT_BYTES)) {
       throw new Error('Invalid CLI inference request')
     }
+    if (request.modelId !== undefined && (typeof request.modelId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/u.test(request.modelId))) throw new Error('Invalid CLI model ID')
     const lease = this.processes.acquire(this.providerId, request.requestId)
+    if (request.signal?.aborted) { lease.release(); throw new Error('CLI inference cancelled') }
     const abort = () => this.processes.cancel(lease.requestId)
     request.signal?.addEventListener('abort', abort, { once: true })
     let taskDirectory: string | undefined
@@ -131,27 +222,36 @@ export class GenericCliAdapter implements CliProviderAdapter {
       if (lease.signal.aborted) throw new Error('CLI inference cancelled')
       if (!readiness.installed) throw new Error('CLI executable is unavailable or untrusted')
       if (!readiness.version.supported) throw new Error('CLI version is unsupported')
-      const syntheticGeminiTest = this.providerId === 'gemini'
-        && process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE === '1'
-      if (readiness.authentication !== 'authenticated' && !syntheticGeminiTest) throw new Error('CLI is not authenticated')
+      if (readiness.authentication !== 'authenticated') throw new Error('CLI is not authenticated')
       const resolved = await this.resolver.resolve(this.definition.command)
       if (!resolved.trusted || !resolved.executablePath) throw new Error('CLI executable is unavailable or untrusted')
       taskDirectory = fs.mkdtempSync(path.join(os.tmpdir(), `xyva-${this.providerId}-task-`))
-      const invocation = this.executionInvocation(taskDirectory)
+      if (this.providerId === 'agy' && !isAgyHookPreflightClear(os.homedir(), taskDirectory)) {
+        throw new Error('AGY inference is disabled because hook preflight found hooks or an unreadable layout')
+      }
+      const invocation = this.executionInvocation(taskDirectory, request.modelId)
+      // AGY owns OAuth in the signed-in local user's profile. Keep that native
+      // provider context available without copying credentials into XYVA.
+      // The authorized local CLI user owns native authentication. Keep the
+      // session in that user's profile; never copy credentials into QA Studio.
+      const executionEnvironment = safeEnvironment(os.homedir(), resolved.executablePath)
       const result = await this.runner.run({
         command: resolved.executablePath,
         args: invocation,
-        cwd: taskDirectory, env: safeEnvironment(taskDirectory), stdin: request.prompt, signal: lease.signal, timeoutMs: INFERENCE_TIMEOUT_MS, maxStdoutBytes: MAX_OUTPUT_BYTES, maxStderrBytes: MAX_OUTPUT_BYTES,
+        cwd: taskDirectory, env: executionEnvironment, stdin: this.executionInput(request.prompt), signal: lease.signal, timeoutMs: INFERENCE_TIMEOUT_MS, maxStdoutBytes: MAX_OUTPUT_BYTES, maxStderrBytes: MAX_OUTPUT_BYTES,
       })
       if (result.cancelled) throw new Error('CLI inference cancelled')
       if (result.timedOut) throw new Error('CLI inference timed out')
       if (result.outputLimitExceeded) throw new Error('CLI inference exceeded output limit')
-      if (result.exitCode !== 0) throw new Error('CLI inference failed')
+      if (result.exitCode !== 0) {
+        const diagnostic = safeDiagnostic(result.stderr || result.stdout)
+        throw new Error(`CLI inference failed (exit ${result.exitCode ?? 'unknown'}): ${diagnostic || 'no diagnostic output'}`)
+      }
       const parsed = this.definition.execution === 'codex'
         ? parseCodexJsonl(result.stdout)
         : this.definition.execution === 'claude'
           ? parseClaudeJson(result.stdout)
-          : parseGeminiJson(result.stdout)
+          : parseAgyJson(result.stdout)
       if (!parsed.outputText) throw new Error('CLI inference returned no output')
       return parsed
     } finally {
@@ -165,15 +265,30 @@ export class GenericCliAdapter implements CliProviderAdapter {
     return this.processes.cancel(requestId)
   }
 
+  public cancelProvider(): number {
+    return this.processes.cancelProvider(this.providerId)
+  }
+
   public async getVersionStatus(): Promise<CliVersionStatus> { return (await this.discover()).version }
 
   private async authenticationStatus(command: string, signal?: AbortSignal): Promise<CliDiscoveryStatus['authentication']> {
     if (!this.definition.authenticationArgs) return 'not_checked'
+    const authEnvironment = safeEnvironment(os.homedir(), command)
     const result = await this.runner.run({
-      command, args: this.definition.authenticationArgs, cwd: os.tmpdir(), env: safeEnvironment(), signal, timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 4_096,
+      command, args: this.definition.authenticationArgs, cwd: os.tmpdir(), env: authEnvironment, signal, timeoutMs: DISCOVERY_TIMEOUT_MS, maxOutputBytes: 4_096,
     })
-    if (result.exitCode !== 0 || result.timedOut || result.cancelled) return 'not_authenticated'
-    return /not logged|not authenticated|logged out/iu.test(`${result.stdout}\n${result.stderr}`) ? 'not_authenticated' : 'authenticated'
+    if (result.timedOut || result.cancelled || result.outputLimitExceeded) return 'unavailable'
+    const output = `${result.stdout}\n${result.stderr}`
+    if (/not logged|not authenticated|logged out|not signed in/iu.test(output)) return 'not_authenticated'
+    if (this.providerId === 'claude') {
+      try {
+        const status = JSON.parse(result.stdout) as Record<string, unknown>
+        if (typeof status.loggedIn === 'boolean') return status.loggedIn ? 'authenticated' : 'not_authenticated'
+      } catch { return 'unavailable' }
+      return 'unavailable'
+    }
+    if (result.exitCode === 0) return 'authenticated'
+    return 'unavailable'
   }
 
   private status(version: CliVersionStatus, executable: boolean, readiness: CliDiscoveryStatus['readiness'], detail: string, installationKind: CliDiscoveryStatus['installationKind']): CliDiscoveryStatus {
@@ -186,22 +301,39 @@ export class GenericCliAdapter implements CliProviderAdapter {
     }
   }
 
-  private executionInvocation(taskDirectory: string): readonly string[] {
+  private executionInvocation(taskDirectory: string, modelId?: string): readonly string[] {
     if (this.definition.execution === 'codex') {
-      return ['exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox', 'read-only', '--skip-git-repo-check', '--json', '-C', taskDirectory, '-']
+      return ['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
+        '-c', 'default_permissions="xyva_cli"',
+        '-c', 'permissions.xyva_cli.extends=":read-only"',
+        '-c', 'permissions.xyva_cli.filesystem.:root="deny"',
+        '-c', 'permissions.xyva_cli.filesystem.:minimal="read"',
+        '-c', 'permissions.xyva_cli.network.enabled=false',
+        '-c', 'web_search="disabled"',
+        '-c', 'agents.enabled=false',
+        ...(modelId ? ['--model', modelId] : []), '-C', taskDirectory, '-']
     }
     if (this.definition.execution === 'claude') {
-      return ['-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', '--disallowedTools', 'mcp__*', '--restricted', '--permission-prompts', 'none']
+      return ['-p', '--output-format', 'json', '--no-session-persistence', '--tools', '', '--disallowedTools', 'mcp__*', '--restricted', '--permission-prompts', 'none', ...(modelId ? ['--model', modelId] : [])]
     }
-    // Gemini receives the prompt over stdin. Plan mode is read-only and the
-    // sandbox is explicit; the product bridge still denies Gemini by policy.
-    return ['--output-format', 'json', '--approval-mode', 'plan', '--sandbox']
+    const settings = JSON.stringify({ permissions: { deny: AGY_DENIED_TOOL_PERMISSIONS } })
+      return ['--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--settings', settings, '--no-server', ...(modelId ? ['--model', modelId] : [])]
+  }
+
+  private executionInput(prompt: string): string {
+    return this.definition.execution === 'agy'
+      ? `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`
+      : prompt
   }
 }
 
 /** A provider may be discoverable before its command profile is safe to run. */
 export function isCliProviderExecutionSupported(providerId: CliProviderId): boolean {
-  return providerId !== 'gemini'
+  // AGY hooks are loaded from independent global, workspace and plugin files.
+  // A preflight cannot bind those mutable files to process startup, and AGY
+  // exposes no documented session flag that disables every hook source.
+  // Keep discovery/login available, but fail closed for product inference.
+  return providerId === 'codex' || providerId === 'claude'
 }
 
 function parseCodexJsonl(stdout: string): CliInferenceResult {
@@ -238,27 +370,28 @@ function parseClaudeJson(stdout: string): CliInferenceResult {
   } catch { return { outputText: '', inputTokens: null, outputTokens: null } }
 }
 
-function parseGeminiJson(stdout: string): CliInferenceResult {
-  try {
-    const value = JSON.parse(stdout) as Record<string, unknown>
-    const outputText = typeof value.response === 'string'
-      ? value.response
-      : typeof value.result === 'string'
-        ? value.result
-        : ''
-    const stats = value.stats && typeof value.stats === 'object' ? value.stats as Record<string, unknown> : {}
-    return {
-      outputText,
-      inputTokens: typeof stats.input_tokens === 'number' && Number.isSafeInteger(stats.input_tokens) && stats.input_tokens >= 0 ? stats.input_tokens : null,
-      outputTokens: typeof stats.output_tokens === 'number' && Number.isSafeInteger(stats.output_tokens) && stats.output_tokens >= 0 ? stats.output_tokens : null,
-    }
-  } catch { return { outputText: '', inputTokens: null, outputTokens: null } }
+function parseAgyJson(stdout: string): CliInferenceResult {
+  let finalResult: Record<string, unknown> | null = null
+  for (const line of stdout.split(/\r?\n/u)) {
+    try {
+      const event = JSON.parse(line) as Record<string, unknown>
+      if (event.event === 'result' && event.result && typeof event.result === 'object') finalResult = event.result as Record<string, unknown>
+    } catch { /* Ignore malformed notices; only the final validated result is surfaced. */ }
+  }
+  if (!finalResult || finalResult.status !== 'SUCCESS') return { outputText: '', inputTokens: null, outputTokens: null }
+  const outputText = typeof finalResult.response === 'string' ? finalResult.response : ''
+  const usage = finalResult.usage && typeof finalResult.usage === 'object' ? finalResult.usage as Record<string, unknown> : {}
+  return {
+    outputText,
+    inputTokens: typeof usage.input_tokens === 'number' && Number.isSafeInteger(usage.input_tokens) && usage.input_tokens >= 0 ? usage.input_tokens : null,
+    outputTokens: typeof usage.output_tokens === 'number' && Number.isSafeInteger(usage.output_tokens) && usage.output_tokens >= 0 ? usage.output_tokens : null,
+  }
 }
 
 export function createCliAdapters(
   runner?: CliProcessRunner,
-  options: { resolver?: CliCommandResolver; processes?: CliProcessManager } = {},
+  options: { resolver?: CliCommandResolver; processes?: CliProcessManager; loginTerminal?: CliLoginTerminalLauncher } = {},
 ): Map<CliProviderId, CliProviderAdapter> {
   const processes = options.processes || new CliProcessManager()
-  return new Map(DEFINITIONS.map((definition) => [definition.providerId, new GenericCliAdapter(definition, runner, undefined, options.resolver, processes)]))
+  return new Map(DEFINITIONS.map((definition) => [definition.providerId, new GenericCliAdapter(definition, runner, undefined, options.resolver, processes, options.loginTerminal)]))
 }

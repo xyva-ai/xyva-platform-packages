@@ -12,10 +12,14 @@ import {
   type ProviderIdV1,
   validateProviderCliCancellationRequestV1,
   validateProviderCliCapabilitiesRequestV1,
+  validateProviderCliGrantRequestV1,
   validateProviderCliInferenceRequestV1,
   validateProviderCliCancellationOutcomeV1,
   validateProviderCliCapabilitiesOutcomeV1,
+  validateProviderCliGrantOutcomeV1,
   validateProviderCliInferenceOutcomeV1,
+  validateProviderCliLoginOutcomeV1,
+  validateProviderCliLoginRequestV1,
   type CliFailureCodeV1,
   type CliProviderIdV1,
 } from '@xyva/contracts'
@@ -29,13 +33,15 @@ import {
   getProviderConfigurationStatuses,
   isProviderGrantedToFlow,
   isQaCliProviderGranted,
+  setQaCliProviderGrant,
   resolveProviderConnection,
   resolveProviderRuntime,
   saveProviderConfiguration,
   updateConfig,
 } from '../config.js'
 import { CliAdapterRegistry } from '../providers/cli-registry.js'
-import { isCliProviderExecutionSupported } from '../providers/cli-adapters.js'
+import { inferAuthorizedCli, isCliProviderExecutionSupported } from '../providers/cli-adapters.js'
+import { validateProviderCliGrant } from '../providers/cli-entitlement.js'
 import type { CliProviderAdapter } from '../providers/cli-types.js'
 import { checkLicenseGuard, getLicenseStatus } from '../license.js'
 import { getAgentReadiness } from '../readiness.js'
@@ -61,6 +67,7 @@ interface HandlerRegistrationOptions {
   projectPath?: string
   credentials?: AgentCredentials
   cliRegistry?: Pick<CliAdapterRegistry, 'get' | 'status'>
+  cliGrantValidator?: (grant: string, context: { providerId: CliProviderIdV1; requestId: string }, signal?: AbortSignal) => Promise<boolean>
 }
 
 interface AiSocketState {
@@ -123,6 +130,10 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
 
   const aiService = new AgentAiFacade()
   const cliRegistry = _options.cliRegistry || new CliAdapterRegistry()
+  const cliGrantValidator = _options.cliGrantValidator
+    ?? (_options.credentials
+      ? (grant: string, context: { providerId: CliProviderIdV1; requestId: string }, signal?: AbortSignal) => validateProviderCliGrant(_options.credentials!, grant, context, signal)
+      : async (grant: string) => process.env.NODE_ENV === 'test' && Boolean(grant))
   const configuredAiClient = {
     chat: (messages: AgentAiMessage[], unsafeConfig: Record<string, unknown>) => {
       const runtime = resolveProviderRuntime(undefined)
@@ -169,13 +180,14 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
   const cliFailure = (requestId: string, code: CliFailureCodeV1, retryable: boolean) => validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'failed', requestId, code, retryable })
   const cliFeatureEnabled = (ws: WebSocket): boolean => (
     getBridgeConnectionContext(ws)?.capability === 'qa-studio.full-bridge'
-      && process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE_TEST_MODE === '1'
+      && process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE === '1'
   )
   const cliAllowed = (ws: WebSocket, providerId: CliProviderIdV1): boolean => (
     cliFeatureEnabled(ws) && isCliProviderExecutionSupported(providerId) && isQaCliProviderGranted(providerId)
   )
   const cliErrorCode = (error: unknown): CliFailureCodeV1 => {
     const message = error instanceof Error ? error.message : ''
+    if (/^CLI inference failed \(exit /u.test(message)) return 'adapter_error'
     if (/cancelled/iu.test(message)) return 'cancelled'
     if (/timed out/iu.test(message)) return 'timeout'
     if (/output limit|busy/iu.test(message)) return 'busy'
@@ -202,11 +214,19 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     try { request = validateProviderCliCapabilitiesRequestV1(requestValue) } catch { return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: bridgeRequestId(requestValue), code: 'invalid_request', retryable: false }) }
     if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
     try {
-      const statuses = await cliRegistry.status()
-      const capabilities = CLI_PROVIDER_IDS_V1.map((providerId) => {
+      const statusByProvider = new Map((await cliRegistry.status()).map((status) => [status.providerId, status]))
+      for (const providerId of CLI_PROVIDER_IDS_V1) {
+        const adapter = cliRegistry.get(providerId)
+        if (adapter) statusByProvider.set(providerId, await adapter.discover(undefined, { checkAuthentication: true }))
+      }
+      const statuses = [...statusByProvider.values()]
+      const providerIds = request.capabilityRevision === 2
+        ? CLI_PROVIDER_IDS_V1
+        : CLI_PROVIDER_IDS_V1.filter((providerId) => providerId !== 'agy')
+      const capabilities = await Promise.all(providerIds.map(async (providerId) => {
         const status = statuses.find((candidate) => candidate.providerId === providerId)
         const enabled = cliAllowed(ws, providerId)
-        return {
+        const capability = {
           schemaVersion: 1 as const,
           providerId,
           installed: Boolean(status?.installed),
@@ -214,13 +234,68 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
           enabled,
           modes: enabled ? ['read_only' as const] : [],
         }
-      })
+        if (request.capabilityRevision !== 2) return capability
+        const modelIds = providerId === 'agy' && cliFeatureEnabled(ws) && isQaCliProviderGranted(providerId)
+          && status?.installed && status.version.supported && status.authentication === 'authenticated'
+          ? await cliRegistry.get(providerId)?.listModels()
+          : undefined
+        return {
+          ...capability,
+          locallyGranted: isQaCliProviderGranted(providerId),
+          loginAvailable: Boolean(cliFeatureEnabled(ws) && status?.installed && status.version.supported),
+          modelSelectionAvailable: providerId !== 'agy' || Boolean(modelIds?.length),
+          inferenceAvailable: Boolean(enabled && isCliProviderExecutionSupported(providerId) && status?.installed && status.version.supported && status.authentication === 'authenticated'),
+          streamingAvailable: false,
+          structuredOutputAvailable: false,
+          cancellationAvailable: true,
+          authenticationCheckAvailable: true,
+          sandboxModeSupported: providerId !== 'agy',
+          authorizationGrantRequired: true,
+          ...(modelIds?.length ? { modelIds } : {}),
+        }
+      }))
       return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, capabilities })
     } catch {
       // Discovery details can contain local process or filesystem diagnostics.
       // The browser receives only the stable, validated bridge failure shape.
       return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'adapter_error', retryable: true })
     }
+  })
+  registerStreamingHandler('providerCliBeginLoginV1', async (ws, requestValue) => {
+    let request: ReturnType<typeof validateProviderCliLoginRequestV1>
+    try { request = validateProviderCliLoginRequestV1(requestValue) } catch { return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: bridgeRequestId(requestValue), code: 'invalid_request', retryable: false }) }
+    if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
+    if (!cliFeatureEnabled(ws)) return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
+    if (!cliFeatureEnabled(ws)) return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
+    const adapter = cliRegistry.get(request.providerId)
+    if (!adapter) return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'cli_not_installed', retryable: false })
+    try {
+      const login = await adapter.beginLogin()
+      if (!login.started) {
+        const status = await adapter.discover()
+        const code = !status.installed || !status.version.supported ? 'cli_not_installed' : status.authentication === 'authenticated' ? 'conflict' : 'process_start_failed'
+        return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code, retryable: code === 'process_start_failed' })
+      }
+      return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'started', requestId: request.requestId, providerId: request.providerId })
+    } catch { return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'process_start_failed', retryable: true }) }
+  })
+  registerStreamingHandler('providerCliSetGrantV1', (ws, requestValue) => {
+    let request: ReturnType<typeof validateProviderCliGrantRequestV1>
+    try { request = validateProviderCliGrantRequestV1(requestValue) } catch { return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: bridgeRequestId(requestValue), code: 'invalid_request', retryable: false }) }
+    if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
+    try {
+      setQaCliProviderGrant(request.providerId, request.enabled)
+      if (!request.enabled) {
+        ;(cliRegistry.get(request.providerId) as CliProviderAdapter | undefined)?.cancelProvider?.()
+        const state = getCliSocketState(ws)
+        for (const [id, active] of state.requests) if (active.providerId === request.providerId) {
+          active.controller.abort()
+          ;(cliRegistry.get(active.providerId) as CliProviderAdapter | undefined)?.cancel(active.internalRequestId)
+          state.requests.delete(id)
+        }
+      }
+      return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, providerId: request.providerId, enabled: request.enabled })
+    } catch { return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false }) }
   })
   registerStreamingHandler('providerCliInferV1', async (ws, requestValue) => {
     let request: ReturnType<typeof validateProviderCliInferenceRequestV1>
@@ -239,7 +314,11 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     const abortOnClose = () => controller.abort()
     ws.once('close', abortOnClose)
     try {
-      const result = await adapter.infer({ requestId: internalRequestId, prompt: request.prompt, signal: controller.signal })
+      if (!request.authorizationGrant || !await cliGrantValidator(request.authorizationGrant, { providerId: request.providerId, requestId: request.requestId }, controller.signal)) {
+        return cliFailure(request.requestId, 'product_not_authorized', false)
+      }
+      if (controller.signal.aborted) return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'cancelled', requestId: request.requestId })
+      const result = await inferAuthorizedCli(adapter, { requestId: internalRequestId, prompt: request.prompt, ...(request.modelId ? { modelId: request.modelId } : {}), signal: controller.signal })
       if (controller.signal.aborted) return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'cancelled', requestId: request.requestId })
       return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, providerId: request.providerId, outputText: result.outputText, inputTokens: result.inputTokens, outputTokens: result.outputTokens })
     } catch (error) {

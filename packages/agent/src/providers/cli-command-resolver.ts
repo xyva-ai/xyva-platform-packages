@@ -21,6 +21,7 @@ function rootsFor(platform: NodeJS.Platform, homeDir: string, env: NodeJS.Proces
     { root: '/usr/bin', kind: 'system' }, { root: '/usr/local', kind: 'system' }, { root: '/opt/homebrew', kind: 'system' }, { root: '/opt', kind: 'system' },
     { root: path.join(homeDir, '.local', 'bin'), kind: 'user-managed' }, { root: path.join(homeDir, '.npm-global'), kind: 'npm-global' },
     { root: path.join(homeDir, '.volta'), kind: 'user-managed' }, { root: path.join(homeDir, '.fnm'), kind: 'user-managed' }, { root: path.join(homeDir, '.nvm'), kind: 'user-managed' },
+    { root: path.join(homeDir, '.nvm', 'versions'), kind: 'user-managed' },
   ]
 }
 
@@ -46,7 +47,11 @@ export class TrustedCliCommandResolver implements CliCommandResolver {
 
   public async resolve(command: string): Promise<CliCommandResolution> {
     if (!/^[a-z0-9][a-z0-9-]*$/u.test(command)) return this.rejected('Invalid CLI command name.')
-    const roots = rootsFor(this.#platform, this.#homeDir, this.#env).map((entry) => ({ ...entry, root: path.resolve(entry.root) }))
+    const roots = await Promise.all(rootsFor(this.#platform, this.#homeDir, this.#env).map(async (entry) => {
+      const root = path.resolve(entry.root)
+      try { return { ...entry, root: await fs.realpath(root) } }
+      catch { return { ...entry, root } }
+    }))
     const entries = (this.#env.PATH || '').split(path.delimiter).filter((entry) => entry && path.isAbsolute(entry))
     const names = this.#platform === 'win32' ? [`${command}.exe`, `${command}.cmd`, command] : [command]
     let sawUntrusted = false

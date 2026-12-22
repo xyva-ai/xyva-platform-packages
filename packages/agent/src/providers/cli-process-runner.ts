@@ -3,6 +3,8 @@ import path from 'node:path'
 
 import type { CliProcessResult, CliProcessRunner } from './cli-types.js'
 
+const FORCE_SETTLE_GRACE_MS = 250
+
 function boundedCollector(limit: number): { append(chunk: Buffer): boolean; value(): string } {
   const chunks: Buffer[] = []
   let length = 0
@@ -37,31 +39,58 @@ export class SpawnCliProcessRunner implements CliProcessRunner {
       let timedOut = false
       let cancelled = false
       let outputLimitExceeded = false
+      let terminationRequested = false
+      let pendingExitCode: number | null | undefined
       let killTimer: NodeJS.Timeout | undefined
+      let finishTimer: NodeJS.Timeout | undefined
+      const settle = (exitCode: number | null) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timeout)
+        if (killTimer) clearTimeout(killTimer)
+        if (finishTimer) clearTimeout(finishTimer)
+        input.signal?.removeEventListener('abort', onAbort)
+        resolve({ exitCode, stdout: stdout.value(), stderr: stderr.value(), timedOut, cancelled, outputLimitExceeded })
+      }
       const terminate = (reason: 'timeout' | 'cancel' | 'output_limit') => {
-        if (settled || timedOut || cancelled || outputLimitExceeded) return
+        if (settled || terminationRequested) return
+        terminationRequested = true
         if (reason === 'timeout') timedOut = true
         else if (reason === 'cancel') cancelled = true
         else outputLimitExceeded = true
         this.terminateProcess(child.pid, false)
-        killTimer = setTimeout(() => this.terminateProcess(child.pid, true), 2_000)
+        killTimer = setTimeout(() => {
+          this.terminateProcess(child.pid, true)
+          killTimer = undefined
+          finishTimer = setTimeout(() => settle(pendingExitCode ?? null), FORCE_SETTLE_GRACE_MS)
+        }, 2_000)
         killTimer.unref()
       }
       const timeout = setTimeout(() => terminate('timeout'), input.timeoutMs)
       const onAbort = () => terminate('cancel')
       const finish = (exitCode: number | null) => {
         if (settled) return
-        settled = true
-        clearTimeout(timeout)
-        if (killTimer) clearTimeout(killTimer)
-        input.signal?.removeEventListener('abort', onAbort)
-        resolve({ exitCode, stdout: stdout.value(), stderr: stderr.value(), timedOut, cancelled, outputLimitExceeded })
+        if (!terminationRequested) {
+          // A provider can exit successfully after starting a helper. Clean up
+          // its process group before returning the final response.
+          this.terminateProcess(child.pid, true)
+          settle(exitCode)
+          return
+        }
+        pendingExitCode = exitCode
+        if (!killTimer) {
+          this.terminateProcess(child.pid, true)
+          finishTimer = setTimeout(() => settle(exitCode), FORCE_SETTLE_GRACE_MS)
+        }
       }
       input.signal?.addEventListener('abort', onAbort, { once: true })
       child.stdout.on('data', (chunk: Buffer) => { if (stdout.append(chunk)) terminate('output_limit') })
       child.stderr.on('data', (chunk: Buffer) => { if (stderr.append(chunk)) terminate('output_limit') })
       child.on('error', () => finish(1))
       child.on('close', (code) => finish(code))
+      // A child may exit before consuming stdin; suppress EPIPE so a broken
+      // provider process cannot raise an uncaught stream error in the agent.
+      child.stdin.on('error', () => undefined)
       if (input.stdin) child.stdin.end(input.stdin)
       else child.stdin.end()
     })

@@ -114,7 +114,7 @@ Flow never receives the Agent license token and the Agent never receives the Flo
 ## Isolated official CLI bridge (test-only)
 
 `ProviderCliBridgeV1` is deliberately separate from `ProviderBridgeV1`: it can
-describe the official Codex, Claude Code, and Gemini CLIs and never accepts API keys,
+describe the official Codex, Claude Code, and Google Antigravity (`agy`) CLIs and never accepts API keys,
 provider endpoints, paths, shell arguments, or environment values from a
 browser. It is default-deny, exposes only `read_only`, and is limited to an
 authenticated QA Studio bridge session. Flow cannot call this surface.
@@ -123,7 +123,7 @@ For an explicitly authorized local test, the operator must make both choices
 on the same machine:
 
 ```bash
-XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE_TEST_MODE=1 \
+XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE=1 \
   npx @xyva/agent provider cli grant claude --product qa-studio --yes
 ```
 
@@ -135,18 +135,32 @@ npx @xyva/agent provider cli grant claude --product qa-studio --revoke --yes
 
 Grants are per provider and intentionally not persisted in the environment.
 The command records
-only the local non-secret QA Studio consent; it never performs login, reads a
-session file, installs or updates a provider CLI, or starts a model request.
-CLI discovery may report installation/authentication readiness but does not
-perform inference. Commercial use, Windows device acceptance, and any provider
-terms review are separate gates.
+only the local non-secret QA Studio consent; it never reads a session file,
+installs or updates a provider CLI, or starts a model request. CLI discovery
+does not start login. An explicit QA Studio user action may open the fixed
+official provider login command in a visible OS terminal; QA Studio receives
+no OAuth codes or credentials. Commercial use, Windows device acceptance, and
+provider terms review are separate gates.
 
 `provider cli status`, `provider cli list`, and `provider cli doctor` are
 read-only. `provider cli update [provider]` reports only approved update
 guidance; it does not install, upgrade, or modify globally managed CLIs.
-Codex and Claude have isolated fake-process execution profiles for the explicit
-test mode. Those profiles receive prompts on stdin, use a disposable work/home
-area, and deliberately cannot reuse a person's file-backed provider session.
-Gemini is discoverable but task execution remains disabled until its no-tool,
-configuration-isolation, session, and provider-compliance gates have direct
-evidence. None of these test profiles authorizes production inference.
+Unit tests inject a fake process runner. Production adapters use the native
+provider authentication profile and a temporary working directory; prompts go
+over stdin and credentials are not copied into QA Studio.
+Codex uses a fixed custom read-only permission profile and isolated temporary
+working directory. Its effective filesystem and network policy has been
+checked on this macOS host; native Windows remains a separate gate.
+
+AGY discovery, status, model listing, and native login remain available.
+Product inference is disabled because AGY loads hooks from mutable global,
+workspace, and plugin files; its documented session settings do not disable all
+hook sources. A preflight cannot prevent a profile change racing process
+startup. Re-enable inference only after isolated native authentication and
+startup are verified with synthetic hooks and concurrent profile changes.
+Previously observed local responses do not establish this security boundary.
+Model discovery includes the model IDs exposed by the installed CLI.
+
+Claude Code discovery and status do not imply inference entitlement. Anthropic's
+current setup guide says the free Claude.ai plan does not include Claude Code
+access. XYVA does not start a paid API or fall back to another provider.

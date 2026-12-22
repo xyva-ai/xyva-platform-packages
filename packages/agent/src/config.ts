@@ -263,7 +263,7 @@ function loadConfigForMutation(): AgentConfig {
     }
     if (parsed.qaCliProviderGrants !== undefined && (!Array.isArray(parsed.qaCliProviderGrants)
       || parsed.qaCliProviderGrants.some((provider) => typeof provider !== 'string'
-        || !CLI_PROVIDER_IDS_V1.includes(provider as CliProviderIdV1))
+        || (String(provider) !== 'gemini' && !CLI_PROVIDER_IDS_V1.includes(provider as CliProviderIdV1)))
       || new Set(parsed.qaCliProviderGrants).size !== parsed.qaCliProviderGrants.length)) throw new Error('invalid')
     for (const [field, value] of [
       ['gitlab', parsed.gitlabToken],
