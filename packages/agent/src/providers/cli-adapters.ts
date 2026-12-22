@@ -80,7 +80,16 @@ function safeEnvironment(isolatedHome?: string, trustedExecutablePath?: string):
         : path.join(isolatedHome, 'AppData', 'Local'),
       HOME: isolatedHome,
     }
-    : { ...env, HOME: isolatedHome, XDG_CONFIG_HOME: path.join(isolatedHome, '.config'), XDG_CACHE_HOME: path.join(isolatedHome, '.cache') }
+    : {
+      ...env,
+      HOME: isolatedHome,
+      XDG_CONFIG_HOME: path.resolve(isolatedHome) === path.resolve(os.homedir()) && process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME)
+        ? process.env.XDG_CONFIG_HOME
+        : path.join(isolatedHome, '.config'),
+      XDG_CACHE_HOME: path.resolve(isolatedHome) === path.resolve(os.homedir()) && process.env.XDG_CACHE_HOME && path.isAbsolute(process.env.XDG_CACHE_HOME)
+        ? process.env.XDG_CACHE_HOME
+        : path.join(isolatedHome, '.cache'),
+    }
 }
 
 function versionFromOutput(value: string): string | null {
