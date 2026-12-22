@@ -215,10 +215,10 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
     try {
       const statusByProvider = new Map((await cliRegistry.status()).map((status) => [status.providerId, status]))
-      for (const providerId of CLI_PROVIDER_IDS_V1) {
+      await Promise.all(CLI_PROVIDER_IDS_V1.map(async (providerId) => {
         const adapter = cliRegistry.get(providerId)
         if (adapter) statusByProvider.set(providerId, await adapter.discover(undefined, { checkAuthentication: true }))
-      }
+      }))
       const statuses = [...statusByProvider.values()]
       const providerIds = request.capabilityRevision === 2
         ? CLI_PROVIDER_IDS_V1
