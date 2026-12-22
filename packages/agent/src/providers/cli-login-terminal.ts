@@ -70,12 +70,15 @@ function validatedEnvironment(providerId: CliProviderId, env: NodeJS.ProcessEnv,
   if (!env.HOME || !nativeAbsolutePath(env.HOME, platform)) return null
   if (providerId === 'codex') {
     if (!env.CODEX_HOME || !nativeAbsolutePath(env.CODEX_HOME, platform) || !sameNativePath(env.HOME, env.CODEX_HOME, platform)) return null
-    if (platform === 'win32' && (!env.USERPROFILE || !sameNativePath(env.USERPROFILE, env.CODEX_HOME, platform))) return null
+  } else if (env.CODEX_HOME !== undefined) return null
+  if (providerId === 'codex' || providerId === 'agy') {
+    const profileRoot = providerId === 'codex' ? env.CODEX_HOME! : env.HOME
+    if (platform === 'win32' && (!env.USERPROFILE || !sameNativePath(env.USERPROFILE, profileRoot, platform))) return null
     for (const key of ['APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'] as const) {
       const value = env[key]
-      if (value && (!nativeAbsolutePath(value, platform) || !containedNativePath(env.CODEX_HOME, value, platform))) return null
+      if (value && (!nativeAbsolutePath(value, platform) || !containedNativePath(profileRoot, value, platform))) return null
     }
-  } else if (env.CODEX_HOME !== undefined) return null
+  }
   return entries as [string, string][]
 }
 

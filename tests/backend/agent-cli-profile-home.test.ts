@@ -28,6 +28,11 @@ describe('private native CLI profile home', () => {
     expect(fs.lstatSync(profileHome).isSymbolicLink()).toBe(false)
     expect(fs.statSync(profileHome).mode & 0o777).toBe(0o700)
 
+    const agyHome = ensureCliProfileHome('agy')
+    expect(agyHome).toBe(path.join(fs.realpathSync(path.join(temporaryRoot, 'state')), 'provider-cli-agy'))
+    expect(fs.lstatSync(agyHome).isDirectory()).toBe(true)
+    expect(fs.statSync(agyHome).mode & 0o777).toBe(0o700)
+
     const linkedState = path.join(temporaryRoot, 'linked-state')
     fs.symlinkSync(path.join(temporaryRoot, 'state'), linkedState, 'dir')
     process.env.XYVA_AGENT_STATE_DIR = linkedState

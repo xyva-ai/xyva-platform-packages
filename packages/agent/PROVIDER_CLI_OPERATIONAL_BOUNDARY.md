@@ -11,20 +11,26 @@ client.
 | --- | --- | --- | --- |
 | Codex CLI | Secret-free version plus login-status probe in a private dedicated profile | Fixed `exec` arguments, explicit custom read-only permission profile, stdin prompt in a temporary working directory, and dedicated private `CODEX_HOME` with file-backed auth inside that profile; credentials are never copied from the user's normal Codex profile | Not accepted for product execution yet; private profile provisioning and login launch are implemented but need a real authenticated inference and no-MCP-startup verification. Native Windows remains unaccepted. |
 | Claude Code | Secret-free version plus documented JSON login status | Fixed print/JSON/no-session/no-tool/restricted arguments and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; provider operating mode and native device evidence remain unaccepted |
-| Google Antigravity CLI (`agy`) | Version and documented login status | Model query and inference are blocked; native login remains available | No product inference or model selection until isolated native authentication and startup are verified against synthetic hooks and concurrent profile changes |
+| Google Antigravity CLI (`agy`) | Version and documented login status in a dedicated private `HOME` | Model query and inference stay blocked; native login is opened inside the dedicated profile | No product inference or model selection until isolated native authentication, terminal sandbox behavior, and startup are verified against synthetic hooks and concurrent profile changes |
 
 The provider CLI bridge is default-off. Operators enable it with
 `XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE=1` and a persisted non-secret local
-product grant. Adapters use the authorized local user's native CLI profile;
-they do not copy, extract, or serialize credentials. Inference runs in a
-temporary working directory.
+product grant. Codex and AGY use separate private XYVA-owned profiles without
+copying, extracting, or serializing credentials; Claude uses the native user's
+profile. Inference runs in a temporary working directory.
 
 AGY's supported headless command returns machine-readable JSON and accepts a
 model ID. Its official documentation places hooks in separate global,
 workspace, and plugin files and provides no documented session flag to disable
-all of those sources. XYVA's hook preflight cannot bind mutable profile files
-to process startup, so the Foundation rejects all AGY product inference even
-when preflight is clear. Discovery, status, and login remain available. A
+all of those sources. The dedicated AGY `HOME` separates HOME-based global
+and plugin hook roots, while inference uses a private workspace and requests
+the documented terminal sandbox. The personal desktop D-Bus session is not
+forwarded, because that would expose a shared user keyring and other desktop
+services to the provider process. Native AGY authentication may consequently
+remain unavailable when it requires that shared keyring. This boundary has not yet passed
+synthetic hook, sandbox, and concurrent-change tests, so the Foundation still
+rejects all AGY product inference. Discovery, status, and login remain
+available. A
 previous local low-effort Neon response is historical evidence only and does
 not establish a secure product boundary. QA Studio browser tests remain mocks.
 

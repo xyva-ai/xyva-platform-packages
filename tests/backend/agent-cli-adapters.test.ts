@@ -165,7 +165,12 @@ describe('official CLI adapter discovery', () => {
     }))
     const status = await new CliAdapterRegistry(adapterMap).status({ checkAuthentication: true })
     expect(status.find((item) => item.providerId === 'codex')).toMatchObject({ authentication: 'authenticated', readiness: 'ready' })
+    expect(status.find((item) => item.providerId === 'agy')).toMatchObject({ authentication: 'authenticated', readiness: 'unavailable' })
     expect(calls.some((call) => call.args.join(' ') === '-c cli_auth_credentials_store=file login status')).toBe(true)
+    const agyStatus = calls.find((call) => call.command === 'agy' && call.args.join(' ') === 'login --status')
+    expect(agyStatus?.env?.HOME).toBe(path.join(os.tmpdir(), 'xyva-cli-test-profile-agy'))
+    expect(agyStatus?.env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS')
+    expect(agyStatus?.env).not.toHaveProperty('XDG_RUNTIME_DIR')
   })
 
   it('starts only the verified official login commands through the injected visible-terminal launcher', async () => {
@@ -207,6 +212,10 @@ describe('official CLI adapter discovery', () => {
     expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('DISPLAY')
     expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('XAUTHORITY')
     expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('WAYLAND_DISPLAY')
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).toMatchObject({ HOME: profileHome('agy') })
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('CODEX_HOME')
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS')
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('XDG_RUNTIME_DIR')
     expect(launches[1].env?.HOME).toBe(os.homedir())
     expect(launches[1].env).not.toHaveProperty('OPENAI_API_KEY')
   })
@@ -410,7 +419,7 @@ describe('provider-specific official CLI execution profiles', () => {
     expect(observed?.args).toContain('--no-server')
     expect(JSON.parse(observed!.stdin!)).toEqual({ event: 'user', message: { content: 'synthetic prompt' } })
     expect(observed?.args.join(' ')).not.toContain('synthetic prompt')
-    expect(observed?.env.HOME).toBe(os.homedir())
+    expect(observed?.env.HOME).toBe(path.join(os.tmpdir(), 'xyva-cli-test-profile-agy'))
     expect(observed?.env).not.toHaveProperty('GOOGLE_API_KEY')
   })
 

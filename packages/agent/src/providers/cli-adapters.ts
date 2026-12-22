@@ -94,9 +94,12 @@ function safeEnvironment(isolatedHome?: string, trustedExecutablePath?: string):
 }
 
 function providerEnvironment(providerId: CliProviderId, trustedExecutablePath?: string, profileHome = ensureCliProfileHome): NodeJS.ProcessEnv {
-  if (providerId !== 'codex') return safeEnvironment(os.homedir(), trustedExecutablePath)
+  if (providerId !== 'codex' && providerId !== 'agy') return safeEnvironment(os.homedir(), trustedExecutablePath)
   const home = profileHome(providerId)
-  return { ...safeEnvironment(home, trustedExecutablePath), CODEX_HOME: home }
+  return {
+    ...safeEnvironment(home, trustedExecutablePath),
+    ...(providerId === 'codex' ? { CODEX_HOME: home } : {}),
+  }
 }
 
 function providerLoginEnvironment(providerId: CliProviderId, trustedExecutablePath?: string, profileHome = ensureCliProfileHome): NodeJS.ProcessEnv {
@@ -189,13 +192,18 @@ export class GenericCliAdapter implements CliProviderAdapter {
       return this.status(version, true, 'authentication_unknown', 'CLI is installed; authentication was not checked.', resolved.installationKind)
     }
     const authentication = await this.authenticationStatus(resolved.executablePath, signal)
-    const readiness = authentication === 'authenticated'
+    const executionBlocked = this.providerId === 'agy' && !isCliProviderExecutionSupported(this.providerId)
+    const readiness = executionBlocked
+      ? 'unavailable'
+      : authentication === 'authenticated'
       ? 'ready'
       : authentication === 'not_authenticated'
         ? 'login_required'
         : 'authentication_unknown'
     return {
-      ...this.status(version, true, readiness, authentication === 'authenticated' ? 'CLI is installed and authenticated.' : authentication === 'not_authenticated' ? 'CLI is installed; login is required.' : 'CLI is installed; authentication was not confirmed.', resolved.installationKind),
+      ...this.status(version, true, readiness, executionBlocked
+        ? 'AGY is installed, but product inference is unavailable until hook and credential isolation are verified.'
+        : authentication === 'authenticated' ? 'CLI is installed and authenticated.' : authentication === 'not_authenticated' ? 'CLI is installed; login is required.' : 'CLI is installed; authentication was not confirmed.', resolved.installationKind),
       authentication,
     }
   }

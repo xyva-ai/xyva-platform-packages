@@ -69,6 +69,18 @@ describe('isolated native CLI login command', () => {
     await expect(windowsLauncher.launch('claude', 'C:\\Program Files\\claude.exe', ['auth', 'login'], {
       HOME: 'C:\\Users\\xyva', TERM: 'xterm-256color',
     })).resolves.toBe(false)
+    await expect(windowsLauncher.launch('agy', 'C:\\Users\\xyva\\AppData\\Local\\agy.exe', ['login', '--no-browser'], {
+      HOME: 'C:\\Users\\xyva\\.xyva\\agy', USERPROFILE: 'C:\\Users\\xyva',
+      APPDATA: 'C:\\Users\\xyva\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\xyva\\AppData\\Local',
+    })).resolves.toBe(false)
+    expect(resolver.resolve).not.toHaveBeenCalled()
+    await expect(launcher.launch('agy', '/usr/bin/agy', ['login', '--no-browser'], {
+      HOME: '/home/xyva', TERM: 'xterm-256color', XDG_RUNTIME_DIR: '/run/user/1000',
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    })).resolves.toBe(false)
+    await expect(launcher.launch('agy', '/usr/bin/agy', ['login', '--no-browser'], {
+      HOME: '/home/xyva', XDG_CONFIG_HOME: '/home/other/.config',
+    })).resolves.toBe(false)
     expect(resolver.resolve).not.toHaveBeenCalled()
   })
 })
