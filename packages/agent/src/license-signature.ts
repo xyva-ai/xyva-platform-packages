@@ -36,7 +36,7 @@ const TRUSTED_LICENSE_KEYS: Record<string, TrustedLicenseKey> = {
     publicKey: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA33s6/XsZh+BXEQDMm1npNYtSEPzkvCPbu9uxm2H2RkU=\n-----END PUBLIC KEY-----',
   },
   'xyva-staging-2026-01': {
-    issuers: ['https://staging.194.164.193.230.sslip.io'],
+    issuers: ['https://staging.devices.xyva.ai', 'https://staging.194.164.193.230.sslip.io'],
     publicKey: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAdNOKVmJzA9niHVFYcpw+10VibF5+a+vZnNFSAC6dVmc=\n-----END PUBLIC KEY-----',
   },
 }
