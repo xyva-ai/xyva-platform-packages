@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
 import type { AgentCredentials } from '../auth.js'
 import type { CliProviderIdV1 } from '@xyva/contracts'
 
@@ -26,7 +27,7 @@ export async function validateProviderCliGrant(
   } catch { return false }
 
   const fingerprint = createHash('sha256').update(grant).digest('hex')
-  const now = Date.now()
+  const now = performance.now()
   for (const [usedFingerprint, expiresAt] of redeemedGrants) if (expiresAt <= now) redeemedGrants.delete(usedFingerprint)
   if (redeemedGrants.has(fingerprint) || pendingGrants.has(fingerprint)
     || redeemedGrants.size + pendingGrants.size >= MAX_REDEEMED_GRANTS) return false
@@ -36,6 +37,7 @@ export async function validateProviderCliGrant(
   const timeout = setTimeout(() => controller.abort(), ENTITLEMENT_TIMEOUT_MS)
   timeout.unref?.()
   const abort = () => controller.abort()
+  const validationStartedAt = performance.now()
   signal?.addEventListener('abort', abort, { once: true })
   try {
     const response = await fetch(endpoint, {
@@ -52,13 +54,15 @@ export async function validateProviderCliGrant(
     if (Buffer.byteLength(text, 'utf8') > MAX_GRANT_BYTES) return false
     const value = JSON.parse(text) as Record<string, unknown>
     const keys = Object.keys(value).sort()
-    if (keys.join(',') !== 'expiresAt,ok,providerId,requestId,workspaceId' || value.ok !== true
+    if (keys.join(',') !== 'ok,providerId,requestId,validForMs,workspaceId' || value.ok !== true
       || value.providerId !== context.providerId || value.requestId !== context.requestId
       || (value.workspaceId !== null && typeof value.workspaceId !== 'string')
-      || typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt)) return false
-    const checkedAt = Date.now()
-    if (value.expiresAt <= checkedAt || value.expiresAt > checkedAt + MAX_GRANT_LIFETIME_MS) return false
-    redeemedGrants.set(fingerprint, value.expiresAt)
+      || typeof value.validForMs !== 'number' || !Number.isSafeInteger(value.validForMs)
+      || value.validForMs < 1 || value.validForMs > MAX_GRANT_LIFETIME_MS) return false
+    const checkedAt = performance.now()
+    const remainingLifetimeMs = value.validForMs - (checkedAt - validationStartedAt)
+    if (remainingLifetimeMs <= 0 || remainingLifetimeMs > MAX_GRANT_LIFETIME_MS) return false
+    redeemedGrants.set(fingerprint, checkedAt + remainingLifetimeMs)
     return true
   } catch {
     return false

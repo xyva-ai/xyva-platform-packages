@@ -39,6 +39,8 @@ describe('provider CLI contracts v1', () => {
       .toEqual({ schemaVersion: 1, requestId: 'grant-1', providerId: 'agy', enabled: false })
     expect(validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: 'grant-1', providerId: 'agy', enabled: false }))
       .toMatchObject({ status: 'completed', enabled: false })
+    expect(() => validateProviderCliGrantRequestV1({ schemaVersion: 1, requestId: 'grant-1', providerId: 'agy', enabled: true }))
+      .toThrow(ProviderCliContractValidationError)
     expect(() => validateProviderCliGrantRequestV1({ schemaVersion: 1, requestId: 'grant-1', providerId: 'agy', enabled: true, scope: 'other-user' }))
       .toThrow(ProviderCliContractValidationError)
   })

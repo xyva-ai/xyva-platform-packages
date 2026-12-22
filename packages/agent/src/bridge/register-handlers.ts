@@ -77,6 +77,14 @@ interface AiSocketState {
 
 interface CliSocketState { scopeId: string; requests: Map<string, { controller: AbortController; providerId: CliProviderIdV1; internalRequestId: string }> }
 
+interface ActiveCliRequest {
+  state: CliSocketState
+  requestId: string
+  controller: AbortController
+  providerId: CliProviderIdV1
+  internalRequestId: string
+}
+
 const FLOW_PROVIDER_PREVIEW_MAX_OUTPUT_TOKENS = 32
 
 function bridgeAiRequestId(value: unknown): string | null {
@@ -130,10 +138,11 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
 
   const aiService = new AgentAiFacade()
   const cliRegistry = _options.cliRegistry || new CliAdapterRegistry()
+  const activeCliRequests = new Set<ActiveCliRequest>()
   const cliGrantValidator = _options.cliGrantValidator
     ?? (_options.credentials
       ? (grant: string, context: { providerId: CliProviderIdV1; requestId: string }, signal?: AbortSignal) => validateProviderCliGrant(_options.credentials!, grant, context, signal)
-      : async (grant: string) => process.env.NODE_ENV === 'test' && Boolean(grant))
+      : async () => false)
   const configuredAiClient = {
     chat: (messages: AgentAiMessage[], unsafeConfig: Record<string, unknown>) => {
       const runtime = resolveProviderRuntime(undefined)
@@ -283,15 +292,16 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     let request: ReturnType<typeof validateProviderCliGrantRequestV1>
     try { request = validateProviderCliGrantRequestV1(requestValue) } catch { return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: bridgeRequestId(requestValue), code: 'invalid_request', retryable: false }) }
     if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
+    // Local consent is granted on the Agent machine through its CLI. The
+    // connected dashboard can revoke consent but cannot create it remotely.
+    if (request.enabled) return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
     try {
       setQaCliProviderGrant(request.providerId, request.enabled)
       if (!request.enabled) {
         ;(cliRegistry.get(request.providerId) as CliProviderAdapter | undefined)?.cancelProvider?.()
-        const state = getCliSocketState(ws)
-        for (const [id, active] of state.requests) if (active.providerId === request.providerId) {
+        for (const active of activeCliRequests) if (active.providerId === request.providerId) {
           active.controller.abort()
           ;(cliRegistry.get(active.providerId) as CliProviderAdapter | undefined)?.cancel(active.internalRequestId)
-          state.requests.delete(id)
         }
       }
       return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, providerId: request.providerId, enabled: request.enabled })
@@ -310,14 +320,16 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     if (state.requests.has(request.requestId)) return cliFailure(request.requestId, 'conflict', false)
     const internalRequestId = `${state.scopeId}:${request.requestId}`
     const controller = new AbortController()
-    state.requests.set(request.requestId, { controller, providerId: request.providerId, internalRequestId })
+    const activeRequest: ActiveCliRequest = { state, requestId: request.requestId, controller, providerId: request.providerId, internalRequestId }
+    state.requests.set(request.requestId, activeRequest)
+    activeCliRequests.add(activeRequest)
     const abortOnClose = () => controller.abort()
     ws.once('close', abortOnClose)
     try {
-      if (!request.authorizationGrant || !await cliGrantValidator(request.authorizationGrant, { providerId: request.providerId, requestId: request.requestId }, controller.signal)) {
-        return cliFailure(request.requestId, 'product_not_authorized', false)
-      }
+      const grantValid = Boolean(request.authorizationGrant)
+        && await cliGrantValidator(request.authorizationGrant!, { providerId: request.providerId, requestId: request.requestId }, controller.signal)
       if (controller.signal.aborted) return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'cancelled', requestId: request.requestId })
+      if (!grantValid) return cliFailure(request.requestId, 'product_not_authorized', false)
       const result = await inferAuthorizedCli(adapter, { requestId: internalRequestId, prompt: request.prompt, ...(request.modelId ? { modelId: request.modelId } : {}), signal: controller.signal })
       if (controller.signal.aborted) return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'cancelled', requestId: request.requestId })
       return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, providerId: request.providerId, outputText: result.outputText, inputTokens: result.inputTokens, outputTokens: result.outputTokens })
@@ -327,6 +339,7 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     } finally {
       ws.off('close', abortOnClose)
       state.requests.delete(request.requestId)
+      activeCliRequests.delete(activeRequest)
     }
   })
   registerStreamingHandler('providerCliCancelV1', (ws, requestValue) => {

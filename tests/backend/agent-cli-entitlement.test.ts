@@ -20,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('provider CLI entitlement backchannel', () => {
   it('sends one short-lived signed grant only to the configured HTTPS portal and consumes it once', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, expiresAt: Date.now() + 30_000 }), {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, validForMs: 30_000 }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }))
@@ -54,8 +54,18 @@ describe('provider CLI entitlement backchannel', () => {
     const second = validateProviderCliGrant(credentials, replayGrant, context)
     await expect(second).resolves.toBe(false)
     expect(fetchMock).toHaveBeenCalledOnce()
-    release(new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, expiresAt: Date.now() + 30_000 }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    release(new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, validForMs: 30_000 }), { status: 200, headers: { 'content-type': 'application/json' } }))
     await expect(first).resolves.toBe(true)
+  })
+
+  it('uses a monotonic lifetime even if the agent wall clock moves backwards', async () => {
+    const wallClock = vi.spyOn(Date, 'now').mockReturnValueOnce(9_000_000_000_000).mockReturnValue(-9_000_000_000_000)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, validForMs: 30_000 }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })))
+    await expect(validateProviderCliGrant(credentials, 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzUifQ.signature', context)).resolves.toBe(true)
+    expect(wallClock).not.toHaveBeenCalled()
+    wallClock.mockRestore()
   })
 
   it('aborts entitlement validation when the owning bridge request is cancelled', async () => {

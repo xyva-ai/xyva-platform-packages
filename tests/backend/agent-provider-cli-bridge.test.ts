@@ -84,13 +84,17 @@ function fakeRegistry(adapter: Partial<CliProviderAdapter>) {
   return { get: (providerId: string) => providerId === 'codex' ? fullAdapter : undefined, status: async () => [discovery()] }
 }
 
+function registerTestHandlers(options: Parameters<typeof registerAllHandlers>[0] = {}): void {
+  registerAllHandlers({ cliGrantValidator: async () => true, ...options })
+}
+
 async function call(socket: FakeWebSocket, id: string, method: string, args: unknown[]): Promise<void> {
   await handleWsMessage(socket as unknown as WebSocket, { type: 'call', id, method, protocolVersion: 1, args })
 }
 
 describe('provider CLI bridge v1', () => {
   it('is unavailable without a product context and unavailable to Flow', async () => {
-    registerAllHandlers({ cliRegistry: fakeRegistry({}) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({}) })
     const unpaired = new FakeWebSocket()
     await call(unpaired, 'unpaired', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-1' }])
     expect(response(unpaired, 'unpaired')).toMatchObject({ ok: false, error: 'Bridge method unavailable' })
@@ -101,16 +105,16 @@ describe('provider CLI bridge v1', () => {
     expect(response(flow, 'flow')).toMatchObject({ ok: false, error: 'Bridge method unavailable' })
   })
 
-  it('lets an authenticated QA bridge user explicitly grant and revoke one local provider', async () => {
+  it('lets the QA bridge revoke local CLI consent but not create it remotely', async () => {
     grantCli('codex')
     const socket = new FakeWebSocket(); authorizeQa(socket)
     const cancelProvider = vi.fn(() => 1)
-    registerAllHandlers({ cliRegistry: fakeRegistry({ cancelProvider }) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ cancelProvider }) })
     await call(socket, 'revoke-codex', 'providerCliSetGrantV1', [{ schemaVersion: 1, requestId: 'grant-1', providerId: 'codex', enabled: false }])
     expect(response(socket, 'revoke-codex')).toMatchObject({ ok: true, data: { status: 'completed', providerId: 'codex', enabled: false } })
     expect(cancelProvider).toHaveBeenCalledOnce()
     await call(socket, 'grant-agy', 'providerCliSetGrantV1', [{ schemaVersion: 1, requestId: 'grant-2', providerId: 'agy', enabled: true }])
-    expect(response(socket, 'grant-agy')).toMatchObject({ ok: true, data: { status: 'completed', providerId: 'agy', enabled: true } })
+    expect(response(socket, 'grant-agy')).toMatchObject({ ok: true, data: { status: 'failed', code: 'invalid_request' } })
 
     const flow = new FakeWebSocket(); authorizeFlow(flow)
     await call(flow, 'unauthorized-grant', 'providerCliSetGrantV1', [{ schemaVersion: 1, requestId: 'grant-3', providerId: 'codex', enabled: true }])
@@ -121,7 +125,7 @@ describe('provider CLI bridge v1', () => {
     grantCli('codex')
     setQaCliProviderGrant('codex', false)
     const beginLogin = vi.fn(async () => ({ started: true, detail: 'generic local-terminal status' }))
-    registerAllHandlers({ cliRegistry: fakeRegistry({ beginLogin }) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ beginLogin }) })
     const socket = new FakeWebSocket(); authorizeQa(socket)
     await call(socket, 'login', 'providerCliBeginLoginV1', [{ schemaVersion: 1, requestId: 'login-codex', providerId: 'codex' }])
     expect(response(socket, 'login')).toEqual({ type: 'result', id: 'login', protocolVersion: 1, ok: true, data: { schemaVersion: 1, status: 'started', requestId: 'login-codex', providerId: 'codex' } })
@@ -136,7 +140,7 @@ describe('provider CLI bridge v1', () => {
   it('reports persisted local consent separately so the dashboard can revoke it while execution is disabled', async () => {
     grantCli('codex')
     delete process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE
-    registerAllHandlers({ cliRegistry: fakeRegistry({}) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({}) })
     const socket = new FakeWebSocket(); authorizeQa(socket)
     await call(socket, 'cap-disabled', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-disabled-1', capabilityRevision: 2 }])
     const codex = response(socket, 'cap-disabled').data.capabilities.find((entry: { providerId: string }) => entry.providerId === 'codex')
@@ -148,7 +152,7 @@ describe('provider CLI bridge v1', () => {
   it('is default-deny until both local feature activation and QA consent exist', async () => {
     const socket = new FakeWebSocket()
     authorizeQa(socket)
-    registerAllHandlers({ cliRegistry: fakeRegistry({}) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({}) })
     await call(socket, 'disabled', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'infer-1', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
     expect(response(socket, 'disabled')).toMatchObject({ ok: true, data: { status: 'failed', code: 'feature_disabled' } })
 
@@ -171,6 +175,16 @@ describe('provider CLI bridge v1', () => {
     await expect(inferAuthorizedCli(adapter, { requestId: 'direct-no-grant', prompt: 'synthetic' })).rejects.toThrow('not locally granted')
   })
 
+  it('fails closed without credentials or an injected grant validator, even in test mode', async () => {
+    grantCli()
+    const infer = vi.fn(async () => ({ outputText: 'must not run', inputTokens: 0, outputTokens: 0 }))
+    registerAllHandlers({ cliRegistry: fakeRegistry({ infer }) })
+    const socket = new FakeWebSocket(); authorizeQa(socket)
+    await call(socket, 'missing-validator', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'missing-validator', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
+    expect(response(socket, 'missing-validator')).toMatchObject({ ok: true, data: { status: 'failed', code: 'product_not_authorized' } })
+    expect(infer).not.toHaveBeenCalled()
+  })
+
   it('only authorizes AGY inference when native hook isolation is proven', async () => {
     grantCli('agy')
     const infer = vi.fn(async () => ({ outputText: 'AGY synthetic answer', inputTokens: null, outputTokens: null }))
@@ -188,7 +202,7 @@ describe('provider CLI bridge v1', () => {
       discover: async () => discovery('agy'),
       listModels,
     } as unknown as CliProviderAdapter
-    registerAllHandlers({ cliRegistry: {
+    registerTestHandlers({ cliRegistry: {
       get: (providerId: string) => providerId === 'agy' ? agyAdapter : undefined,
       status: async () => [discovery('agy')],
     } as never })
@@ -204,7 +218,7 @@ describe('provider CLI bridge v1', () => {
   it('uses a fake adapter, reports capabilities, and excludes caller-controlled process data', async () => {
     grantCli()
     const infer = vi.fn(async () => ({ outputText: 'synthetic answer', inputTokens: 2, outputTokens: 3 }))
-    registerAllHandlers({ cliRegistry: fakeRegistry({ infer }) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer }) })
     const socket = new FakeWebSocket()
     authorizeQa(socket)
     await call(socket, 'capabilities', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-1', capabilityRevision: 2 }])
@@ -219,7 +233,7 @@ describe('provider CLI bridge v1', () => {
   it('denies inference when the signed user/workspace grant cannot be verified', async () => {
     grantCli()
     const infer = vi.fn(async () => ({ outputText: 'must not run', inputTokens: 0, outputTokens: 0 }))
-    registerAllHandlers({ cliRegistry: fakeRegistry({ infer }), cliGrantValidator: async () => false })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer }), cliGrantValidator: async () => false })
     const socket = new FakeWebSocket(); authorizeQa(socket)
     await call(socket, 'invalid-grant', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'denied', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
     expect(response(socket, 'invalid-grant')).toMatchObject({ ok: true, data: { status: 'failed', code: 'product_not_authorized' } })
@@ -236,7 +250,7 @@ describe('provider CLI bridge v1', () => {
       cancel: () => false, infer,
     } as CliProviderAdapter
     const codexAdapter = fakeRegistry({}).get('codex')!
-    registerAllHandlers({ cliRegistry: { get: (providerId: string) => providerId === 'claude' ? claudeAdapter : providerId === 'codex' ? codexAdapter : undefined, status: async () => [discovery('codex'), discovery('claude'), discovery('agy')] } })
+    registerTestHandlers({ cliRegistry: { get: (providerId: string) => providerId === 'claude' ? claudeAdapter : providerId === 'codex' ? codexAdapter : undefined, status: async () => [discovery('codex'), discovery('claude'), discovery('agy')] } })
     const socket = new FakeWebSocket(); authorizeQa(socket)
     await call(socket, 'claude-capabilities', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-claude', capabilityRevision: 2 }])
     await call(socket, 'claude-infer', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'infer-claude', providerId: 'claude', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
@@ -252,7 +266,7 @@ describe('provider CLI bridge v1', () => {
     grantCli()
     const socket = new FakeWebSocket(); authorizeQa(socket)
     const registry = fakeRegistry({})
-    registerAllHandlers({ cliRegistry: { ...registry, status } })
+    registerTestHandlers({ cliRegistry: { ...registry, status } })
     await call(socket, 'canary-failure', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-canary' }])
 
     const failure = response(socket, 'canary-failure')
@@ -261,7 +275,7 @@ describe('provider CLI bridge v1', () => {
     expect(JSON.stringify(failure)).not.toMatch(/SEC_CLI_CANARY|synthetic\/private|token=synthetic|stack/iu)
     expect(failure).not.toHaveProperty('error')
 
-    registerAllHandlers({ cliRegistry: fakeRegistry({}) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({}) })
     await call(socket, 'after-canary', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-after' }])
     expect(response(socket, 'after-canary')).toMatchObject({ ok: true, data: { status: 'completed', requestId: 'cap-after' } })
   })
@@ -270,7 +284,7 @@ describe('provider CLI bridge v1', () => {
     grantCli()
     const cancel = vi.fn(() => true)
     const infer = vi.fn((request: { signal?: AbortSignal }) => new Promise<never>((_resolve, reject) => request.signal?.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')))))
-    registerAllHandlers({ cliRegistry: fakeRegistry({ infer, cancel }) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer, cancel }) })
     const owner = new FakeWebSocket(); const other = new FakeWebSocket()
     authorizeQa(owner); authorizeQa(other)
     const pending = call(owner, 'infer', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'shared', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
@@ -285,6 +299,53 @@ describe('provider CLI bridge v1', () => {
     expect(response(owner, 'after')).toMatchObject({ ok: true, data: { status: 'failed', code: 'conflict' } })
   })
 
+  it('revocation from another QA socket aborts pending grant validation and prevents inference', async () => {
+    grantCli()
+    let validationSignal: AbortSignal | undefined
+    const validator = vi.fn((_grant: string, _context: { providerId: 'codex'; requestId: string }, signal?: AbortSignal) => new Promise<boolean>((resolve) => {
+      validationSignal = signal
+      signal?.addEventListener('abort', () => resolve(true), { once: true })
+    }))
+    const infer = vi.fn(async () => ({ outputText: 'must not run', inputTokens: 0, outputTokens: 0 }))
+    const cancel = vi.fn(() => true)
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer, cancel }), cliGrantValidator: validator })
+    const inferenceSocket = new FakeWebSocket(); const revocationSocket = new FakeWebSocket()
+    authorizeQa(inferenceSocket); authorizeQa(revocationSocket)
+    const pending = call(inferenceSocket, 'pending-infer', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'pending', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
+    await vi.waitFor(() => expect(validator).toHaveBeenCalledOnce())
+    await call(revocationSocket, 'revoke-other-socket', 'providerCliSetGrantV1', [{ schemaVersion: 1, requestId: 'revoke', providerId: 'codex', enabled: false }])
+    await pending
+    expect(validationSignal?.aborted).toBe(true)
+    expect(infer).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledWith(expect.stringMatching(/^cli-socket-\d+:pending$/u))
+    expect(response(inferenceSocket, 'pending-infer')).toMatchObject({ ok: true, data: { status: 'cancelled' } })
+  })
+
+  it('keeps a revoked request ID reserved until its owner handler settles', async () => {
+    grantCli()
+    let releaseFirst!: (valid: boolean) => void
+    let validationCalls = 0
+    const validator = vi.fn(() => {
+      validationCalls += 1
+      return validationCalls === 1 ? new Promise<boolean>((resolve) => { releaseFirst = resolve }) : Promise.resolve(true)
+    })
+    const infer = vi.fn(async () => ({ outputText: 'synthetic retry', inputTokens: 1, outputTokens: 1 }))
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer }), cliGrantValidator: validator })
+    const owner = new FakeWebSocket(); const revoker = new FakeWebSocket()
+    authorizeQa(owner); authorizeQa(revoker)
+    const args = [{ schemaVersion: 1, requestId: 'reused', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }]
+    const pending = call(owner, 'old', 'providerCliInferV1', args)
+    await vi.waitFor(() => expect(validator).toHaveBeenCalledOnce())
+    await call(revoker, 'revoke', 'providerCliSetGrantV1', [{ schemaVersion: 1, requestId: 'revoke', providerId: 'codex', enabled: false }])
+    grantCli()
+    await call(owner, 'early-retry', 'providerCliInferV1', args)
+    expect(response(owner, 'early-retry')).toMatchObject({ ok: true, data: { status: 'failed', code: 'conflict' } })
+    releaseFirst(false)
+    await pending
+    await call(owner, 'retry', 'providerCliInferV1', args)
+    expect(response(owner, 'retry')).toMatchObject({ ok: true, data: { status: 'completed', outputText: 'synthetic retry' } })
+  })
+
   it('namespaces identical request IDs across QA sockets before reaching the shared process manager', async () => {
     grantCli()
     const signals: AbortSignal[] = []
@@ -294,7 +355,7 @@ describe('provider CLI bridge v1', () => {
       request.signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true })
     }))
     const cancel = vi.fn(() => true)
-    registerAllHandlers({ cliRegistry: fakeRegistry({ infer, cancel }) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer, cancel }) })
     const owner = new FakeWebSocket(); const other = new FakeWebSocket()
     authorizeQa(owner); authorizeQa(other)
     const ownerPending = call(owner, 'owner-infer', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'same', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'owner' }])
@@ -311,7 +372,7 @@ describe('provider CLI bridge v1', () => {
 
   it('maps adapter errors to stable secret-free failure codes', async () => {
     grantCli()
-    registerAllHandlers({ cliRegistry: fakeRegistry({ infer: async () => { throw new Error('api-key=do-not-reflect') } }) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({ infer: async () => { throw new Error('api-key=do-not-reflect') } }) })
     const socket = new FakeWebSocket(); authorizeQa(socket)
     await call(socket, 'failure', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'infer-1', providerId: 'codex', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
     expect(response(socket, 'failure')).toMatchObject({ ok: true, data: { status: 'failed', code: 'adapter_error' } })
@@ -321,7 +382,7 @@ describe('provider CLI bridge v1', () => {
   it('keeps the legacy capability response shape and provider list for strict V1 clients', async () => {
     grantCli()
     const socket = new FakeWebSocket(); authorizeQa(socket)
-    registerAllHandlers({ cliRegistry: fakeRegistry({}) })
+    registerTestHandlers({ cliRegistry: fakeRegistry({}) })
     await call(socket, 'legacy-capabilities', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'legacy-cap' }])
     const data = response(socket, 'legacy-capabilities')?.data as { capabilities?: Record<string, unknown>[] } | undefined
     expect(data?.capabilities?.map((entry) => entry.providerId)).toEqual(['codex', 'claude'])
