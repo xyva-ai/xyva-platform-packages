@@ -22,7 +22,7 @@ const CODEX_ENVIRONMENT_KEYS = new Set([
   'PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG',
   'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
 ])
-const INTERACTIVE_SESSION_KEYS = new Set(['TERM', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'])
+const INTERACTIVE_SESSION_KEYS = new Set(['TERM', 'DISPLAY', 'XAUTHORITY'])
 const CODEX_LOGIN_ARGS = ['-c', 'cli_auth_credentials_store=file', 'login', '--device-auth'] as const
 const CLAUDE_LOGIN_ARGS = ['auth', 'login'] as const
 const AGY_LOGIN_ARGS = ['login', '--no-browser'] as const
@@ -43,6 +43,14 @@ function containedNativePath(root: string, candidate: string, platform: NodeJS.P
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(relative))
 }
 
+function isValidInteractiveValue(key: string, value: string, platform: NodeJS.Platform): boolean {
+  if (value.length > 2_048) return false
+  if (key === 'TERM') return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/u.test(value)
+  if (key === 'DISPLAY') return platform === 'linux' && /^[A-Za-z0-9._:/-]{1,128}$/u.test(value)
+  if (key === 'XAUTHORITY') return platform === 'linux' && nativeAbsolutePath(value, platform)
+  return false
+}
+
 function isApprovedLoginArgs(providerId: CliProviderId, args: readonly string[]): boolean {
   const expected = providerId === 'codex' ? CODEX_LOGIN_ARGS : providerId === 'claude' ? CLAUDE_LOGIN_ARGS : AGY_LOGIN_ARGS
   return args.length === expected.length && args.every((value, index) => value === expected[index])
@@ -50,7 +58,15 @@ function isApprovedLoginArgs(providerId: CliProviderId, args: readonly string[])
 
 function validatedEnvironment(providerId: CliProviderId, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): [string, string][] | null {
   const entries = Object.entries(env)
-  if (entries.length === 0 || entries.some(([key, value]) => (!CODEX_ENVIRONMENT_KEYS.has(key) && !INTERACTIVE_SESSION_KEYS.has(key)) || typeof value !== 'string' || /[\u0000-\u001f\u007f-\u009f]/u.test(value))) return null
+  const allowedInteractiveKeys = new Set<string>()
+  if (providerId !== 'codex' && platform !== 'win32') allowedInteractiveKeys.add('TERM')
+  if (providerId === 'claude' && platform === 'linux') {
+    for (const key of ['DISPLAY', 'XAUTHORITY']) allowedInteractiveKeys.add(key)
+  }
+  if (entries.length === 0 || entries.some(([key, value]) => {
+    if ((!CODEX_ENVIRONMENT_KEYS.has(key) && !INTERACTIVE_SESSION_KEYS.has(key)) || typeof value !== 'string' || /[\u0000-\u001f\u007f-\u009f]/u.test(value)) return true
+    return INTERACTIVE_SESSION_KEYS.has(key) && (!allowedInteractiveKeys.has(key) || !isValidInteractiveValue(key, value, platform))
+  })) return null
   if (!env.HOME || !nativeAbsolutePath(env.HOME, platform)) return null
   if (providerId === 'codex') {
     if (!env.CODEX_HOME || !nativeAbsolutePath(env.CODEX_HOME, platform) || !sameNativePath(env.HOME, env.CODEX_HOME, platform)) return null
@@ -59,7 +75,6 @@ function validatedEnvironment(providerId: CliProviderId, env: NodeJS.ProcessEnv,
       const value = env[key]
       if (value && (!nativeAbsolutePath(value, platform) || !containedNativePath(env.CODEX_HOME, value, platform))) return null
     }
-    if ([...INTERACTIVE_SESSION_KEYS].some((key) => env[key] !== undefined)) return null
   } else if (env.CODEX_HOME !== undefined) return null
   return entries as [string, string][]
 }
@@ -103,14 +118,14 @@ function spawnDetached(command: string, args: readonly string[]): Promise<boolea
 
 /** Starts only an allowlisted provider login in a visible OS terminal. */
 export class NativeCliLoginTerminalLauncher implements CliLoginTerminalLauncher {
-  public constructor(private readonly resolver: CliCommandResolver = new TrustedCliCommandResolver()) {}
+  public constructor(private readonly resolver: CliCommandResolver = new TrustedCliCommandResolver(), private readonly platform: NodeJS.Platform = process.platform) {}
 
   public async launch(providerId: CliProviderId, executablePath: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<boolean> {
-    if (!isApprovedLoginArgs(providerId, args) || !nativeAbsolutePath(executablePath, process.platform)) return false
-    const environment = validatedEnvironment(providerId, env, process.platform)
+    if (!isApprovedLoginArgs(providerId, args) || !nativeAbsolutePath(executablePath, this.platform) || executablePath.includes('=')) return false
+    const environment = validatedEnvironment(providerId, env, this.platform)
     const workingDirectory = env.HOME || ''
     if (environment === null || /[\u0000-\u001f\u007f-\u009f]/u.test(executablePath) || /[\u0000-\u001f\u007f-\u009f]/u.test(workingDirectory)) return false
-    if (process.platform === 'darwin') {
+    if (this.platform === 'darwin') {
       const osascript = '/usr/bin/osascript'
       try { if (!fs.statSync(osascript).isFile() || !fs.statSync('/usr/bin/env').isFile()) return false } catch { return false }
       const cleanEnvironment = ['/usr/bin/env', '-i', ...environment.map(([key, value]) => quotePosixArgument(`${key}=${value}`)), quotePosixArgument(executablePath), ...args.map(quotePosixArgument)]
@@ -122,7 +137,7 @@ export class NativeCliLoginTerminalLauncher implements CliLoginTerminalLauncher 
         execFile(osascript, ['-e', script], { shell: false, timeout: 8_000, windowsHide: true, encoding: 'utf8' }, (error) => resolve(!error))
       })
     }
-    if (process.platform === 'win32') {
+    if (this.platform === 'win32') {
       const terminal = await this.resolver.resolve('wt')
       if (!terminal.trusted || !terminal.executablePath) return false
       const windowsRoot = process.env.SystemRoot || process.env.WINDIR
@@ -133,7 +148,7 @@ export class NativeCliLoginTerminalLauncher implements CliLoginTerminalLauncher 
       if (!encodedCommand) return false
       return spawnDetached(terminal.executablePath, ['-w', '-1', 'new-tab', powershell, '-NoLogo', '-NoProfile', '-NoExit', '-EncodedCommand', encodedCommand])
     }
-    if (process.platform === 'linux') {
+    if (this.platform === 'linux') {
       const terminals = [
         { command: 'x-terminal-emulator', args: ['-e'] },
         { command: 'gnome-terminal', args: ['--'] },

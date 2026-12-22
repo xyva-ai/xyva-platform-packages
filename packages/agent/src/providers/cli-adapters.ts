@@ -99,6 +99,23 @@ function providerEnvironment(providerId: CliProviderId, trustedExecutablePath?: 
   return { ...safeEnvironment(home, trustedExecutablePath), CODEX_HOME: home }
 }
 
+function providerLoginEnvironment(providerId: CliProviderId, trustedExecutablePath?: string, profileHome = ensureCliProfileHome): NodeJS.ProcessEnv {
+  const env = providerEnvironment(providerId, trustedExecutablePath, profileHome)
+  if (providerId === 'codex' || process.platform === 'win32') return env
+  const keys = providerId === 'claude' && process.platform === 'linux'
+    ? ['TERM', 'DISPLAY', 'XAUTHORITY']
+    : ['TERM']
+  for (const key of keys) {
+    const value = process.env[key]
+    if (!value || value.length > 2_048 || /[\u0000-\u001f\u007f-\u009f]/u.test(value)) continue
+    if (key === 'TERM' && !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/u.test(value)) continue
+    if (key === 'DISPLAY' && !/^[A-Za-z0-9._:/-]{1,128}$/u.test(value)) continue
+    if (key === 'XAUTHORITY' && !path.isAbsolute(value)) continue
+    env[key] = value
+  }
+  return env
+}
+
 function versionFromOutput(value: string): string | null {
   const match = value.match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/u)
   return match?.[0] || null
@@ -196,7 +213,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
       if (status.authentication === 'authenticated') return { started: false, detail: 'The provider CLI is already authenticated.' }
       const resolved = await this.resolver.resolve(this.definition.command)
       if (!resolved.trusted || !resolved.executablePath) return { started: false, detail: 'The provider CLI executable is not trusted.' }
-      const loginEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
+      const loginEnvironment = providerLoginEnvironment(this.providerId, resolved.executablePath, this.profileHome)
       const started = await this.loginTerminal.launch(this.providerId, resolved.executablePath, this.definition.loginArgs, loginEnvironment)
       if (started) this.lastLoginLaunchAt = Date.now()
       return started

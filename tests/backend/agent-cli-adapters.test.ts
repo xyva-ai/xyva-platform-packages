@@ -15,6 +15,12 @@ import type { CliCommandResolver, CliProcessRunner } from '../../packages/agent/
 const originalTestMode = process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE
 const originalProviderTestMode = process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE
 const originalNodeEnv = process.env.NODE_ENV
+const originalTerm = process.env.TERM
+const originalDisplay = process.env.DISPLAY
+const originalXauthority = process.env.XAUTHORITY
+const originalWayland = process.env.WAYLAND_DISPLAY
+const originalRuntimeDir = process.env.XDG_RUNTIME_DIR
+const originalBus = process.env.DBUS_SESSION_BUS_ADDRESS
 
 afterEach(() => {
   if (originalTestMode === undefined) delete process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE
@@ -23,6 +29,18 @@ afterEach(() => {
   else process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = originalProviderTestMode
   if (originalNodeEnv === undefined) delete process.env.NODE_ENV
   else process.env.NODE_ENV = originalNodeEnv
+  if (originalTerm === undefined) delete process.env.TERM
+  else process.env.TERM = originalTerm
+  if (originalDisplay === undefined) delete process.env.DISPLAY
+  else process.env.DISPLAY = originalDisplay
+  if (originalXauthority === undefined) delete process.env.XAUTHORITY
+  else process.env.XAUTHORITY = originalXauthority
+  if (originalWayland === undefined) delete process.env.WAYLAND_DISPLAY
+  else process.env.WAYLAND_DISPLAY = originalWayland
+  if (originalRuntimeDir === undefined) delete process.env.XDG_RUNTIME_DIR
+  else process.env.XDG_RUNTIME_DIR = originalRuntimeDir
+  if (originalBus === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS
+  else process.env.DBUS_SESSION_BUS_ADDRESS = originalBus
 })
 
 function fakeRunner(handler: (input: Parameters<CliProcessRunner['run']>[0]) => Awaited<ReturnType<CliProcessRunner['run']>>): CliProcessRunner {
@@ -151,6 +169,12 @@ describe('official CLI adapter discovery', () => {
   })
 
   it('starts only the verified official login commands through the injected visible-terminal launcher', async () => {
+    process.env.TERM = 'xyva-caller-terminal'
+    process.env.DISPLAY = ':94'
+    process.env.XDG_RUNTIME_DIR = '/run/user/1000'
+    process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/run/user/1000/bus'
+    process.env.XAUTHORITY = '/tmp/xyva-test-xauthority'
+    process.env.WAYLAND_DISPLAY = 'wayland-0'
     const launches: Array<{ providerId: string; executable: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
     const profileHome = (providerId: 'codex' | 'claude' | 'agy') => path.join(os.tmpdir(), `xyva-login-profile-${providerId}`)
     const adapterMap = createCliAdapters(fakeRunner(async (input) => {
@@ -174,8 +198,89 @@ describe('official CLI adapter discovery', () => {
       { providerId: 'agy', executable: 'agy', args: ['login', '--no-browser'] },
     ])
     expect(launches[0].env).toMatchObject({ CODEX_HOME: profileHome('codex'), HOME: profileHome('codex') })
+    expect(launches[0].env).not.toHaveProperty('TERM')
+    expect(launches[0].env).not.toHaveProperty('DISPLAY')
+    expect(launches[0].env).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS')
+    expect(launches[0].env).not.toHaveProperty('XDG_RUNTIME_DIR')
+    expect(launches[0].env).not.toHaveProperty('XAUTHORITY')
+    expect(launches[0].env).not.toHaveProperty('WAYLAND_DISPLAY')
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('DISPLAY')
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('XAUTHORITY')
+    expect(launches.find(({ providerId }) => providerId === 'agy')?.env).not.toHaveProperty('WAYLAND_DISPLAY')
     expect(launches[1].env?.HOME).toBe(os.homedir())
     expect(launches[1].env).not.toHaveProperty('OPENAI_API_KEY')
+  })
+
+  it('passes only safe interactive session variables to non-Codex login terminals', async () => {
+    const previousTerm = process.env.TERM
+    const previousDisplay = process.env.DISPLAY
+    const previousXauthority = process.env.XAUTHORITY
+    const previousWayland = process.env.WAYLAND_DISPLAY
+    const previousApiKey = process.env.ANTHROPIC_API_KEY
+    const previousBus = process.env.DBUS_SESSION_BUS_ADDRESS
+    const previousRuntimeDir = process.env.XDG_RUNTIME_DIR
+    process.env.TERM = 'xyva-test-terminal'
+    process.env.DISPLAY = ':95'
+    process.env.XAUTHORITY = '/tmp/xyva-test-xauthority'
+    process.env.WAYLAND_DISPLAY = 'wayland-0'
+    process.env.ANTHROPIC_API_KEY = 'must-not-forward'
+    process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/tmp/session-bus'
+    process.env.XDG_RUNTIME_DIR = '/run/user/1000'
+    let launchEnvironment: NodeJS.ProcessEnv | undefined
+    try {
+      const adapterMap = createCliAdapters(fakeRunner(async (input) => input.args.join(' ') === 'auth status'
+        ? { exitCode: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: '', timedOut: false, cancelled: false }
+        : readyDiscoveryResult(input) || { exitCode: 1, stdout: '', stderr: 'not logged in', timedOut: false, cancelled: false }), {
+        resolver: trustedResolver,
+        loginTerminal: { async launch(_providerId, _executable, _args, env) { launchEnvironment = env; return true } },
+      })
+      await expect(adapterMap.get('claude')!.beginLogin()).resolves.toMatchObject({ started: true })
+      if (process.platform === 'win32') expect(launchEnvironment).not.toHaveProperty('TERM')
+      else expect(launchEnvironment?.TERM).toBe('xyva-test-terminal')
+      if (process.platform === 'linux') expect(launchEnvironment?.DISPLAY).toBe(':95')
+      else expect(launchEnvironment).not.toHaveProperty('DISPLAY')
+      if (process.platform === 'linux') expect(launchEnvironment?.XAUTHORITY).toBe('/tmp/xyva-test-xauthority')
+      else expect(launchEnvironment).not.toHaveProperty('XAUTHORITY')
+      expect(launchEnvironment).not.toHaveProperty('WAYLAND_DISPLAY')
+      expect(launchEnvironment).not.toHaveProperty('CODEX_HOME')
+      expect(launchEnvironment).not.toHaveProperty('ANTHROPIC_API_KEY')
+      expect(launchEnvironment).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS')
+      expect(launchEnvironment).not.toHaveProperty('XDG_RUNTIME_DIR')
+    } finally {
+      if (previousTerm === undefined) delete process.env.TERM
+      else process.env.TERM = previousTerm
+      if (previousDisplay === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = previousDisplay
+      if (previousXauthority === undefined) delete process.env.XAUTHORITY
+      else process.env.XAUTHORITY = previousXauthority
+      if (previousWayland === undefined) delete process.env.WAYLAND_DISPLAY
+      else process.env.WAYLAND_DISPLAY = previousWayland
+      if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+      else process.env.ANTHROPIC_API_KEY = previousApiKey
+      if (previousBus === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS
+      else process.env.DBUS_SESSION_BUS_ADDRESS = previousBus
+      if (previousRuntimeDir === undefined) delete process.env.XDG_RUNTIME_DIR
+      else process.env.XDG_RUNTIME_DIR = previousRuntimeDir
+    }
+  })
+
+  it('drops a control-character-poisoned TERM value from login environment', async () => {
+    const previousTerm = process.env.TERM
+    process.env.TERM = 'xterm\ninjected'
+    let launchEnvironment: NodeJS.ProcessEnv | undefined
+    try {
+      const adapterMap = createCliAdapters(fakeRunner(async (input) => input.args.join(' ') === 'auth status'
+        ? { exitCode: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: '', timedOut: false, cancelled: false }
+        : readyDiscoveryResult(input) || { exitCode: 1, stdout: '', stderr: 'not logged in', timedOut: false, cancelled: false }), {
+        resolver: trustedResolver,
+        loginTerminal: { async launch(_providerId, _executable, _args, env) { launchEnvironment = env; return true } },
+      })
+      await expect(adapterMap.get('claude')!.beginLogin()).resolves.toMatchObject({ started: true })
+      expect(launchEnvironment).not.toHaveProperty('TERM')
+    } finally {
+      if (previousTerm === undefined) delete process.env.TERM
+      else process.env.TERM = previousTerm
+    }
   })
 
   it('marks an unreadable or obsolete version unsupported without exposing stderr', async () => {
