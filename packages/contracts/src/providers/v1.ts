@@ -1,6 +1,6 @@
 /** Public, transport-safe provider contracts shared by XYVA products. */
 
-export const PROVIDER_IDS_V1 = ['ollama', 'lmstudio', 'openai', 'claude', 'gemini'] as const
+export const PROVIDER_IDS_V1 = ['ollama', 'lmstudio', 'openai', 'claude', 'openrouter'] as const
 export type ProviderIdV1 = (typeof PROVIDER_IDS_V1)[number]
 
 export const PROVIDER_CAPABILITIES_V1 = [
@@ -194,7 +194,7 @@ const PROVIDER_DESCRIPTOR_CATALOG_V1: readonly ProviderDescriptorV1[] = [
   { schemaVersion: 1, providerId: 'lmstudio', displayName: 'LM Studio', transportClass: 'local-loopback', capabilities: ['model.list', 'text.generate', 'usage.reported', 'usage.reasoning', 'request.cancel.abort-signal'] },
   { schemaVersion: 1, providerId: 'openai', displayName: 'OpenAI', transportClass: 'cloud', capabilities: ['model.list', 'text.generate', 'usage.reported', 'usage.reasoning', 'request.cancel.abort-signal'] },
   { schemaVersion: 1, providerId: 'claude', displayName: 'Claude', transportClass: 'cloud', capabilities: ['model.list', 'text.generate', 'usage.reported', 'request.cancel.abort-signal'] },
-  { schemaVersion: 1, providerId: 'gemini', displayName: 'Gemini', transportClass: 'cloud', capabilities: ['model.list', 'text.generate', 'usage.reported', 'usage.reasoning', 'request.cancel.abort-signal'] },
+  { schemaVersion: 1, providerId: 'openrouter', displayName: 'OpenRouter', transportClass: 'cloud', capabilities: ['model.list', 'text.generate', 'usage.reported', 'request.cancel.abort-signal'] },
 ]
 
 export function listProviderDescriptorsV1(): ProviderDescriptorV1[] {

@@ -56,7 +56,7 @@ function configureAllProviders(): void {
   saveProviderConfiguration({ providerId: 'lmstudio', defaultModel: 'local-model' })
   saveProviderConfiguration({ providerId: 'openai', defaultModel: 'gpt-5', apiKey: 'stored-openai-key' })
   saveProviderConfiguration({ providerId: 'claude', defaultModel: 'claude-sonnet', apiKey: 'stored-claude-key' })
-  saveProviderConfiguration({ providerId: 'gemini', defaultModel: 'gemini-2.5-flash', apiKey: 'stored-gemini-key' })
+  saveProviderConfiguration({ providerId: 'openrouter', defaultModel: 'openai/gpt-4.1-mini', apiKey: 'stored-openrouter-key' })
 }
 
 function json(payload: unknown): Response {
@@ -157,20 +157,20 @@ describe('provider configuration bridge', () => {
       { providerId: 'lmstudio', modelId: 'local-model' },
       { providerId: 'openai', modelId: 'gpt-5' },
       { providerId: 'claude', modelId: 'claude-sonnet' },
-      { providerId: 'gemini', modelId: 'gemini-2.5-flash' },
+      { providerId: 'openrouter', modelId: 'openai/gpt-4.1-mini' },
     ] as const
     const fetchMock = vi.fn(async (urlValue: string | URL) => {
       const url = String(urlValue)
       if (url.endsWith('/api/tags')) return json({ models: [{ name: providerFixtures[0].modelId }] })
       if (url.endsWith('/api/chat')) return json({ message: { content: 'ollama answer' }, prompt_eval_count: 2, eval_count: 3 })
       if (url === 'http://127.0.0.1:1234/v1/models') return json({ data: [{ id: providerFixtures[1].modelId }] })
-      if (url.endsWith('/v1/chat/completions')) return json({ choices: [{ message: { content: 'lmstudio answer' } }], usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } })
+      if (url === 'http://127.0.0.1:1234/v1/chat/completions') return json({ choices: [{ message: { content: 'lmstudio answer' } }], usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } })
       if (url === 'https://api.openai.com/v1/models') return json({ data: [{ id: providerFixtures[2].modelId }] })
       if (url === 'https://api.openai.com/v1/responses') return json({ output: [{ content: [{ type: 'output_text', text: 'openai answer' }] }], usage: { input_tokens: 2, output_tokens: 3, total_tokens: 5 } })
       if (url === 'https://api.anthropic.com/v1/models') return json({ data: [{ id: providerFixtures[3].modelId }] })
       if (url === 'https://api.anthropic.com/v1/messages') return json({ content: [{ type: 'text', text: 'claude answer' }], usage: { input_tokens: 2, output_tokens: 3 } })
-      if (url === 'https://generativelanguage.googleapis.com/v1beta/models') return json({ models: [{ name: `models/${providerFixtures[4].modelId}` }] })
-      if (url.includes(':generateContent')) return json({ candidates: [{ content: { parts: [{ text: 'gemini answer' }] } }], usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, thoughtsTokenCount: 0, totalTokenCount: 5 } })
+      if (url === 'https://openrouter.ai/api/v1/models/user?limit=100&offset=0') return json({ data: [{ id: providerFixtures[4].modelId }] })
+      if (url.includes('/api/v1/chat/completions')) return json({ choices: [{ message: { content: 'router answer' } }], usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } })
       throw new Error(`Unexpected provider URL: ${url}`)
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -221,7 +221,7 @@ describe('provider configuration bridge', () => {
 
     expect(JSON.stringify(socket.sent)).not.toContain('stored-openai-key')
     expect(JSON.stringify(socket.sent)).not.toContain('stored-claude-key')
-    expect(JSON.stringify(socket.sent)).not.toContain('stored-gemini-key')
+    expect(JSON.stringify(socket.sent)).not.toContain('stored-openrouter-key')
   })
 
   it('keeps Flow default-denied and opens only explicitly granted providers across the five-provider matrix', async () => {
@@ -239,7 +239,7 @@ describe('provider configuration bridge', () => {
     const socket = new FakeWebSocket()
     authorizeFlow(socket)
 
-    for (const [index, providerId] of (['ollama', 'lmstudio', 'openai', 'claude', 'gemini'] as const).entries()) {
+    for (const [index, providerId] of (['ollama', 'lmstudio', 'openai', 'claude', 'openrouter'] as const).entries()) {
       await handleWsMessage(socket as unknown as WebSocket, {
         type: 'call', id: `denied-list-${index}`, method: 'providerListModelsV1', protocolVersion: 1,
         args: [{ schemaVersion: 1, requestId: `denied-list-${index}`, providerId }],
@@ -270,7 +270,7 @@ describe('provider configuration bridge', () => {
     expect(listModels).not.toHaveBeenCalled()
     expect(chat).not.toHaveBeenCalled()
 
-    for (const [index, providerId] of (['ollama', 'lmstudio', 'openai', 'claude', 'gemini'] as const).entries()) {
+    for (const [index, providerId] of (['ollama', 'lmstudio', 'openai', 'claude', 'openrouter'] as const).entries()) {
       await handleWsMessage(socket as unknown as WebSocket, {
         type: 'call', id: `granted-list-${index}`, method: 'providerListModelsV1', protocolVersion: 1,
         args: [{ schemaVersion: 1, requestId: `granted-list-${index}`, providerId }],

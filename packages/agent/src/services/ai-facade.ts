@@ -12,6 +12,8 @@ const MAX_MODEL_LENGTH = 200
 const RATE_WINDOW_MS = 60_000
 const IDEMPOTENCY_TTL_MS = 5 * 60_000
 const MAX_IDEMPOTENCY_ENTRIES = 128
+const OPENROUTER_MODEL_PAGE_SIZE = 100
+const OPENROUTER_MODEL_MAX_PAGES = 3
 
 const LOCAL_ENDPOINTS = {
   ollama: new URL('http://127.0.0.1:11434'),
@@ -21,7 +23,7 @@ const LOCAL_ENDPOINTS = {
 const CLOUD_ENDPOINTS = {
   openai: new URL('https://api.openai.com'),
   claude: new URL('https://api.anthropic.com'),
-  gemini: new URL('https://generativelanguage.googleapis.com'),
+  openrouter: new URL('https://openrouter.ai'),
 } as const
 
 type LocalProvider = keyof typeof LOCAL_ENDPOINTS
@@ -244,12 +246,7 @@ function normalizedCloudUsage(provider: CloudProvider, value: unknown): Normaliz
       ? { inputTokens, outputTokens, reasoningTokens: 0, totalTokens, source: 'reported' }
       : undefined
   }
-  const inputTokens = safeTokenCount(source.promptTokenCount)
-  const candidateTokens = safeTokenCount(source.candidatesTokenCount)
-  const thoughtTokens = optionalSafeTokenCount(source, 'thoughtsTokenCount')
-  const totalTokens = safeTokenCount(source.totalTokenCount)
-  if (inputTokens === null || candidateTokens === null || thoughtTokens === null || totalTokens === null) return undefined
-  return normalizedUsageCounts(inputTokens, candidateTokens, totalTokens, thoughtTokens, false)
+  return normalizedUsageCounts(source.prompt_tokens, source.completion_tokens, source.total_tokens)
 }
 
 function normalizeMessages(messages: AgentAiMessage[]): AgentAiMessage[] | null {
@@ -330,14 +327,12 @@ function validatedModel(value: unknown): string | null {
 function canonicalCloudProvider(provider: string | undefined): CloudProvider | null {
   switch (provider?.trim().toLowerCase()) {
     case 'openai':
-    case 'codex':
       return 'openai'
     case 'claude':
     case 'anthropic':
       return 'claude'
-    case 'gemini':
-    case 'google':
-      return 'gemini'
+    case 'openrouter':
+      return 'openrouter'
     default:
       return null
   }
@@ -414,6 +409,7 @@ export class AgentAiFacade {
     const provider = canonicalCloudProvider(request.provider)
     const key = requiredKey(request.key)
     if (!provider || !key) return genericCloudProviderError()
+    if (provider === 'openrouter') return this.listOpenRouterModels(key)
     return this.listCloudModels(provider, key)
   }
 
@@ -471,15 +467,42 @@ export class AgentAiFacade {
   private async listCloudModels(provider: CloudProvider, key: string): Promise<ModelResult> {
     return this.#runLimited('cloud', genericCloudProviderError, async () => {
       const headers = cloudHeaders(provider, key)
-      const response = await requestJson(cloudEndpoint(provider, provider === 'gemini' ? '/v1beta/models' : '/v1/models'), { headers })
+      const response = await requestJson(cloudEndpoint(provider, '/v1/models'), { headers })
       if (!response) return genericCloudProviderError()
-      const entries = provider === 'gemini' ? response.models : response.data
+      const entries = response.data
       if (!Array.isArray(entries) || entries.length > 256) return genericCloudProviderError()
       const models = entries
-        .map((entry) => validatedModel((entry as Record<string, unknown>)?.[provider === 'gemini' ? 'name' : 'id']))
+        .map((entry) => validatedModel((entry as Record<string, unknown>)?.id))
         .filter((item): item is string => Boolean(item))
-        .map((item) => provider === 'gemini' ? item.replace(/^models\//u, '') : item)
       return { ok: true, models }
+    })
+  }
+
+  private async listOpenRouterModels(key: string): Promise<ModelResult> {
+    return this.#runLimited('cloud', genericCloudProviderError, async () => {
+      const modelIds: string[] = []
+      const seenModelIds = new Set<string>()
+      for (let page = 0; page < OPENROUTER_MODEL_MAX_PAGES; page += 1) {
+        const offset = page * OPENROUTER_MODEL_PAGE_SIZE
+        const response = await requestJson(
+          cloudEndpoint('openrouter', `/api/v1/models/user?limit=${OPENROUTER_MODEL_PAGE_SIZE}&offset=${offset}`),
+          { headers: cloudHeaders('openrouter', key) },
+        )
+        if (!response || !Array.isArray(response.data) || response.data.length > OPENROUTER_MODEL_PAGE_SIZE) {
+          return genericCloudProviderError()
+        }
+        const pageModels = response.data
+          .map((entry) => validatedModel((entry as Record<string, unknown>)?.id))
+          .filter((item): item is string => Boolean(item))
+        if (pageModels.length !== response.data.length) return genericCloudProviderError()
+        for (const modelId of pageModels) {
+          if (seenModelIds.has(modelId)) continue
+          seenModelIds.add(modelId)
+          modelIds.push(modelId)
+        }
+        if (response.data.length < OPENROUTER_MODEL_PAGE_SIZE) return { ok: true, models: modelIds }
+      }
+      return genericCloudProviderError()
     })
   }
 
@@ -511,7 +534,7 @@ export class AgentAiFacade {
       return {
         ok: true,
         message,
-        usage: normalizedCloudUsage(provider, provider === 'gemini' ? response.usageMetadata : response.usage)
+        usage: normalizedCloudUsage(provider, response.usage)
           ?? estimatedUsage(normalizedMessages, message),
       }
     })
@@ -600,7 +623,7 @@ export class AgentAiFacade {
 function cloudHeaders(provider: CloudProvider, key: string): HeadersInit {
   if (provider === 'openai') return { Authorization: `Bearer ${key}` }
   if (provider === 'claude') return { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
-  return { 'x-goog-api-key': key }
+  return { Authorization: `Bearer ${key}` }
 }
 
 function cloudChatRequest(provider: CloudProvider, model: string, messages: AgentAiMessage[], instruction: string, maxOutputTokens: number): { path: string; body: Record<string, unknown> } {
@@ -616,13 +639,15 @@ function cloudChatRequest(provider: CloudProvider, model: string, messages: Agen
       body: { model, messages: messages.map(({ role, content }) => ({ role, content })), system: instruction || undefined, max_tokens: maxOutputTokens, stream: false },
     }
   }
+  if (provider === 'openrouter') {
+    return {
+      path: '/api/v1/chat/completions',
+      body: { model, messages: [...(instruction ? [{ role: 'system', content: instruction }] : []), ...messages], max_tokens: maxOutputTokens, stream: false },
+    }
+  }
   return {
-    path: `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    body: {
-      systemInstruction: instruction ? { parts: [{ text: instruction }] } : undefined,
-      contents: messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'model' : 'user', parts: [{ text: content }] })),
-      generationConfig: { maxOutputTokens },
-    },
+    path: '/api/v1/chat/completions',
+    body: { model, messages: [...(instruction ? [{ role: 'system', content: instruction }] : []), ...messages], max_tokens: maxOutputTokens, stream: false },
   }
 }
 
@@ -649,7 +674,9 @@ function cloudOutputText(provider: CloudProvider, response: Record<string, unkno
       return item.type === 'text' && typeof item.text === 'string' ? item.text : ''
     }).join('') || null
   }
-  const parts = ((response.candidates as Array<Record<string, unknown>> | undefined)?.[0]?.content as Record<string, unknown> | undefined)?.parts
-  if (!Array.isArray(parts)) return null
-  return parts.map((part) => typeof (part as Record<string, unknown>)?.text === 'string' ? (part as Record<string, unknown>).text : '').join('') || null
+  const choices = response.choices
+  if (!Array.isArray(choices)) return null
+  const content = (choices[0] as Record<string, unknown> | undefined)?.message
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return null
+  return typeof (content as Record<string, unknown>).content === 'string' ? (content as Record<string, unknown>).content as string : null
 }

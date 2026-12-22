@@ -59,7 +59,7 @@ describe('agent provider configuration', () => {
     const status = saveProviderConfiguration({ providerId: 'openai', defaultModel: 'gpt-5', apiKey: 'openai-secret' })
     expect(status).toMatchObject({ providerId: 'openai', defaultModel: 'gpt-5', keyConfigured: true, transport: 'cloud' })
     expect(status.selected).toBe(true)
-    expect(resolveProviderRuntime('codex')).toEqual({ providerId: 'openai', model: 'gpt-5', key: 'openai-secret' })
+    expect(resolveProviderRuntime('codex')).toBeNull()
     expect(JSON.stringify(getProviderConfigurationStatuses())).not.toContain('openai-secret')
     expect(fs.readFileSync(path.join(directory, 'config.json'), 'utf8')).not.toContain('openai-secret')
     expect(getConfigSummary().aiConfigured).toBe(true)
@@ -68,10 +68,10 @@ describe('agent provider configuration', () => {
   it('never stores keys for loopback providers and deletes cloud credentials on request', () => {
     useIsolatedState()
     expect(() => saveProviderConfiguration({ providerId: 'ollama', apiKey: 'must-not-store' })).toThrow(/invalid/i)
-    saveProviderConfiguration({ providerId: 'gemini', defaultModel: 'gemini-2.5-flash', apiKey: 'gemini-secret' })
-    const deleted = deleteProviderConfiguration('gemini')
-    expect(deleted).toMatchObject({ providerId: 'gemini', selected: false, defaultModel: null, keyConfigured: false })
-    expect(loadConfig().aiApiKeys.gemini).toBeUndefined()
+    saveProviderConfiguration({ providerId: 'openrouter', defaultModel: 'openai/gpt-4.1-mini', apiKey: 'openrouter-secret' })
+    const deleted = deleteProviderConfiguration('openrouter')
+    expect(deleted).toMatchObject({ providerId: 'openrouter', selected: false, defaultModel: null, keyConfigured: false })
+    expect(loadConfig().aiApiKeys.openrouter).toBeUndefined()
     expect(loadConfig().aiProvider).toBeNull()
   })
 
@@ -113,14 +113,34 @@ describe('agent provider configuration', () => {
 
   it('atomically clears Flow consent when a provider is deleted and never revives it on reconfigure', () => {
     useIsolatedState()
-    saveProviderConfiguration({ providerId: 'gemini', defaultModel: 'gemini-2.5-flash', apiKey: 'gemini-secret' })
-    setFlowProviderGrant('gemini', true)
-    expect(deleteProviderConfiguration('gemini')).toMatchObject({ keyConfigured: false })
-    expect(getProviderConfigurationStatusesWithFlowGrants().find((status) => status.providerId === 'gemini'))
+    saveProviderConfiguration({ providerId: 'openrouter', defaultModel: 'openai/gpt-4.1-mini', apiKey: 'openrouter-secret' })
+    setFlowProviderGrant('openrouter', true)
+    expect(deleteProviderConfiguration('openrouter')).toMatchObject({ keyConfigured: false })
+    expect(getProviderConfigurationStatusesWithFlowGrants().find((status) => status.providerId === 'openrouter'))
       .toMatchObject({ flowGranted: false, keyConfigured: false })
-    saveProviderConfiguration({ providerId: 'gemini', defaultModel: 'gemini-2.5-flash', apiKey: 'replacement-secret' })
-    expect(getProviderConfigurationStatusesWithFlowGrants().find((status) => status.providerId === 'gemini'))
+    saveProviderConfiguration({ providerId: 'openrouter', defaultModel: 'openai/gpt-4.1-mini', apiKey: 'replacement-secret' })
+    expect(getProviderConfigurationStatusesWithFlowGrants().find((status) => status.providerId === 'openrouter'))
       .toMatchObject({ flowGranted: false, keyConfigured: true })
+  })
+
+  it('migrates retired Gemini API and CLI state without blocking provider settings', () => {
+    const directory = useIsolatedState()
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+    fs.chmodSync(directory, 0o700)
+    const configPath = path.join(directory, 'config.json')
+    fs.writeFileSync(configPath, JSON.stringify({
+      aiProvider: 'gemini',
+      aiApiKeys: { gemini: 'legacy-gemini-secret' },
+      aiDefaultModels: { gemini: 'gemini-2.5-flash' },
+      flowProviderGrants: ['gemini'],
+      qaCliProviderGrants: ['gemini'],
+      port: 7900,
+    }), { mode: 0o600 })
+
+    expect(() => saveProviderConfiguration({ providerId: 'ollama', defaultModel: 'gemma3:4b' })).not.toThrow()
+    expect(loadConfig()).toMatchObject({ aiApiKeys: {}, flowProviderGrants: [], qaCliProviderGrants: [] })
+    expect(fs.readFileSync(configPath, 'utf8')).not.toContain('legacy-gemini-secret')
+    expect(fs.readFileSync(configPath, 'utf8')).not.toContain('gemini')
   })
 
   it('refuses every provider mutation without changing malformed stored configuration', () => {

@@ -65,7 +65,7 @@ It only calls the fixed loopback endpoints `http://127.0.0.1:11434` (Ollama) and
 provider endpoints are deliberately not supported by this local-provider path. Provider keys are
 not sent with these requests.
 
-For hosted provider access, the agent supports OpenAI/Codex, Anthropic/Claude and Google/Gemini
+For hosted provider access, the agent supports OpenAI, Anthropic/Claude and OpenRouter API
 through their fixed official HTTPS endpoints. A provider key is required for each request and is
 sent only to that provider's documented authorization header; custom cloud endpoints, proxy URLs,
 redirects and cross-provider credential forwarding are not supported.
@@ -85,7 +85,7 @@ example `lms server start --port 1234 --bind 127.0.0.1`. Models are discovered
 per operating-system account; a model directory owned by another macOS user is
 not automatically part of the current agent's library.
 
-For OpenAI, Claude and Gemini, `provider configure` asks for the API key through a hidden
+For OpenAI, Claude and OpenRouter, `provider configure` asks for the API key through a hidden
 interactive terminal prompt when no key exists or `--replace-key` is supplied. Keys are never
 accepted through a `--key`/`--api-key` option, positional argument, pipe, or provider-specific
 environment variable. A new or replaced key is checked through that provider's fixed model-list

@@ -141,9 +141,9 @@ describe('agent secret storage', () => {
 
   it('seals config and portal credentials with private file permissions', () => {
     saveConfig({
-      aiProvider: 'gemini',
-      aiApiKeys: { gemini: 'ai-secret-value' },
-      aiDefaultModels: { gemini: 'gemini-2.5-flash' },
+      aiProvider: 'openrouter',
+      aiApiKeys: { openrouter: 'ai-secret-value' },
+      aiDefaultModels: { gemini: 'openai/gpt-4.1-mini' },
       flowProviderGrants: [],
       gitlabToken: 'gitlab-secret-value',
       githubToken: null,
@@ -162,7 +162,7 @@ describe('agent secret storage', () => {
     expect(rawConfig).not.toContain('ai-secret-value')
     expect(rawConfig).not.toContain('gitlab-secret-value')
     expect(rawCredentials).not.toContain('portal-bearer-secret')
-    expect(loadConfig().aiApiKeys.gemini).toBe('ai-secret-value')
+    expect(loadConfig().aiApiKeys.openrouter).toBe('ai-secret-value')
     expect(loadCredentials()?.token).toBe('portal-bearer-secret')
     expectPrivateFileProtection(xyvaPath('config.json'))
     expectPrivateFileProtection(xyvaPath('credentials.json'))

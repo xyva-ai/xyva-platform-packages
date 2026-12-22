@@ -61,9 +61,9 @@ function configSecretContext(field: string) {
   return `agent-config:${field}`
 }
 
-const CLOUD_PROVIDERS = new Set<ProviderIdV1>(['openai', 'claude', 'gemini'])
+const CLOUD_PROVIDERS = new Set<ProviderIdV1>(['openai', 'claude', 'openrouter'])
 const PROVIDER_ALIASES: Record<string, ProviderIdV1> = {
-  codex: 'openai', openai: 'openai', anthropic: 'claude', claude: 'claude', google: 'gemini', gemini: 'gemini', ollama: 'ollama', lmstudio: 'lmstudio',
+  openai: 'openai', anthropic: 'claude', claude: 'claude', openrouter: 'openrouter', ollama: 'ollama', lmstudio: 'lmstudio',
 }
 
 export type AgentProviderConfigurationStatusWithFlowGrant = AgentProviderConfigurationStatus & {
@@ -111,6 +111,10 @@ function normalizeProviderGrants(value: unknown): ProviderIdV1[] {
 function normalizeCliProviderGrants(value: unknown): CliProviderIdV1[] {
   if (!Array.isArray(value)) return []
   return CLI_PROVIDER_IDS_V1.filter((providerId) => value.includes(providerId))
+}
+
+function isRetiredGeminiProvider(value: unknown): value is string {
+  return value === 'gemini'
 }
 
 function encryptValue(value: string, field: string) {
@@ -216,8 +220,13 @@ export function loadConfig(): AgentConfig {
 
     const containsNonCanonicalProviderKeys = Object.keys(parsed.aiApiKeys || {})
       .some((provider) => canonicalProviderId(provider) !== provider)
+    const containsRetiredProviderState = isRetiredGeminiProvider(parsed.aiProvider)
+      || Object.keys(parsed.aiDefaultModels || {}).some(isRetiredGeminiProvider)
+      || Object.keys(parsed.aiApiKeys || {}).some(isRetiredGeminiProvider)
+      || (parsed.flowProviderGrants || []).some(isRetiredGeminiProvider)
+      || (parsed.qaCliProviderGrants || []).some(isRetiredGeminiProvider)
 
-    if (containsLegacySecrets || containsNonCanonicalProviderKeys) {
+    if (containsLegacySecrets || containsNonCanonicalProviderKeys || containsRetiredProviderState) {
       writePrivateFile(configPath, JSON.stringify(toStoredConfig(config), null, 2))
     }
 
@@ -240,30 +249,32 @@ function loadConfigForMutation(): AgentConfig {
       throw new Error('invalid')
     }
     parsed = value as Partial<StoredAgentConfig>
-    if (parsed.aiProvider !== undefined && parsed.aiProvider !== null && !canonicalProviderId(parsed.aiProvider)) throw new Error('invalid')
+    if (parsed.aiProvider !== undefined && parsed.aiProvider !== null && !canonicalProviderId(parsed.aiProvider)
+      && !isRetiredGeminiProvider(parsed.aiProvider)) throw new Error('invalid')
     if (parsed.port !== undefined && (typeof parsed.port !== 'number' || !Number.isFinite(parsed.port))) throw new Error('invalid')
     if (parsed.aiDefaultModels !== undefined) {
       if (!parsed.aiDefaultModels || typeof parsed.aiDefaultModels !== 'object' || Array.isArray(parsed.aiDefaultModels)) throw new Error('invalid')
       for (const [provider, model] of Object.entries(parsed.aiDefaultModels)) {
-        if (canonicalProviderId(provider) !== provider || !validModel(model)) throw new Error('invalid')
+        if ((canonicalProviderId(provider) !== provider && !isRetiredGeminiProvider(provider)) || !validModel(model)) throw new Error('invalid')
       }
     }
     if (parsed.aiApiKeys !== undefined) {
       if (!parsed.aiApiKeys || typeof parsed.aiApiKeys !== 'object' || Array.isArray(parsed.aiApiKeys)) throw new Error('invalid')
       for (const [provider, value] of Object.entries(parsed.aiApiKeys)) {
-        if (canonicalProviderId(provider) !== provider || !isCloudProvider(provider as ProviderIdV1)
+        if ((canonicalProviderId(provider) !== provider && !isRetiredGeminiProvider(provider))
+          || (!isRetiredGeminiProvider(provider) && !isCloudProvider(provider as ProviderIdV1))
           || typeof value !== 'string' || !value || decryptValue(value, `ai:${provider}`) === null) throw new Error('invalid')
       }
     }
     if (parsed.flowProviderGrants !== undefined) {
       if (!Array.isArray(parsed.flowProviderGrants)
         || parsed.flowProviderGrants.some((provider) => typeof provider !== 'string'
-          || !PROVIDER_IDS_V1.includes(provider as ProviderIdV1))
+          || (!PROVIDER_IDS_V1.includes(provider as ProviderIdV1) && !isRetiredGeminiProvider(provider)))
         || new Set(parsed.flowProviderGrants).size !== parsed.flowProviderGrants.length) throw new Error('invalid')
     }
     if (parsed.qaCliProviderGrants !== undefined && (!Array.isArray(parsed.qaCliProviderGrants)
       || parsed.qaCliProviderGrants.some((provider) => typeof provider !== 'string'
-        || (String(provider) !== 'gemini' && !CLI_PROVIDER_IDS_V1.includes(provider as CliProviderIdV1)))
+        || (!isRetiredGeminiProvider(provider) && !CLI_PROVIDER_IDS_V1.includes(provider as CliProviderIdV1)))
       || new Set(parsed.qaCliProviderGrants).size !== parsed.qaCliProviderGrants.length)) throw new Error('invalid')
     for (const [field, value] of [
       ['gitlab', parsed.gitlabToken],
