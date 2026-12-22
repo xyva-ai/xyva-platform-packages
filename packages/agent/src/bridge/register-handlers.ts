@@ -235,7 +235,7 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
           modes: enabled ? ['read_only' as const] : [],
         }
         if (request.capabilityRevision !== 2) return capability
-        const modelIds = providerId === 'agy' && cliFeatureEnabled(ws) && isQaCliProviderGranted(providerId)
+        const modelIds = providerId === 'agy' && isCliProviderExecutionSupported(providerId) && cliFeatureEnabled(ws) && isQaCliProviderGranted(providerId)
           && status?.installed && status.version.supported && status.authentication === 'authenticated'
           ? await cliRegistry.get(providerId)?.listModels()
           : undefined

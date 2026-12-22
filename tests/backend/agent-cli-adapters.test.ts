@@ -84,15 +84,14 @@ describe('official CLI adapter discovery', () => {
     expect(processStarted).toBe(false)
   })
 
-  it('lists only validated AGY model IDs from the official models command', async () => {
-    let observed: Parameters<CliProcessRunner['run']>[0] | undefined
+  it('does not query AGY models when product inference is fail-closed', async () => {
+    let processStarted = false
     const adapter = adapters(fakeRunner(async (input) => {
-      observed = input
-      return { exitCode: 0, stdout: 'gemini-4-neon-high Gemini Neon (High)\ngemini-4-carbon-medium Gemini Carbon (Medium)\nclaude-sonnet-5-5-low Claude Sonnet (Low)\ngemini-4-neon-high duplicate\nnot-a-model unsupported\n', stderr: '', timedOut: false, cancelled: false }
+      processStarted = true
+      return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false }
     })).get('agy')!
-    await expect(adapter.listModels()).resolves.toEqual(['gemini-4-neon-high', 'gemini-4-carbon-medium', 'claude-sonnet-5-5-low'])
-    expect(observed?.args).toEqual(['models'])
-    expect(observed?.maxOutputBytes).toBe(16_384)
+    await expect(adapter.listModels()).resolves.toEqual([])
+    expect(processStarted).toBe(false)
   })
 
   it('fails closed when global, workspace, or installed-plugin AGY hooks are present', async () => {
@@ -166,7 +165,7 @@ describe('official CLI adapter discovery', () => {
     expect(launches).toEqual([
       { providerId: 'codex', executable: 'codex', args: ['login', '--device-auth'] },
       { providerId: 'claude', executable: 'claude', args: ['auth', 'login'] },
-      { providerId: 'agy', executable: 'agy', args: ['login'] },
+      { providerId: 'agy', executable: 'agy', args: ['login', '--no-browser'] },
     ])
   })
 

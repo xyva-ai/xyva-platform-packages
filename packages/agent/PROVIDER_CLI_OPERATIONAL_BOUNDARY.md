@@ -11,7 +11,7 @@ client.
 | --- | --- | --- | --- |
 | Codex CLI | Secret-free version plus documented login-status probe | Fixed `exec` arguments, explicit custom read-only permission profile, and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; effective policy is checked on this macOS host, native Windows remains unaccepted |
 | Claude Code | Secret-free version plus documented JSON login status | Fixed print/JSON/no-session/no-tool/restricted arguments and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; provider operating mode and native device evidence remain unaccepted |
-| Google Antigravity CLI (`agy`) | Version, documented login status, and model list | Inference is blocked; native login and status remain available | No product inference until isolated native authentication and startup are verified against synthetic hooks and concurrent profile changes |
+| Google Antigravity CLI (`agy`) | Version and documented login status | Model query and inference are blocked; native login remains available | No product inference or model selection until isolated native authentication and startup are verified against synthetic hooks and concurrent profile changes |
 
 The provider CLI bridge is default-off. Operators enable it with
 `XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE=1` and a persisted non-secret local

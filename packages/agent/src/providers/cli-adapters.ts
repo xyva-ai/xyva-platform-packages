@@ -197,7 +197,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
   }
 
   public async listModels(): Promise<string[]> {
-    if (this.definition.execution !== 'agy') return []
+    if (this.definition.execution !== 'agy' || !isCliProviderExecutionSupported(this.providerId)) return []
     const resolved = await this.resolver.resolve(this.definition.command)
     if (!resolved.trusted || !resolved.executablePath) return []
     const result = await this.runner.run({

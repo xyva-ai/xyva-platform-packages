@@ -180,6 +180,27 @@ describe('provider CLI bridge v1', () => {
     expect(infer).not.toHaveBeenCalled()
   })
 
+  it('does not advertise AGY model selection or query its model command while inference is disabled', async () => {
+    grantCli('agy')
+    const listModels = vi.fn(async () => ['gemini-4-neon-high'])
+    const agyAdapter = {
+      providerId: 'agy',
+      discover: async () => discovery('agy'),
+      listModels,
+    } as unknown as CliProviderAdapter
+    registerAllHandlers({ cliRegistry: {
+      get: (providerId: string) => providerId === 'agy' ? agyAdapter : undefined,
+      status: async () => [discovery('agy')],
+    } as never })
+    const socket = new FakeWebSocket()
+    authorizeQa(socket)
+    await call(socket, 'agy-capabilities', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'agy-cap-1', capabilityRevision: 2 }])
+    expect(response(socket, 'agy-capabilities')).toMatchObject({ ok: true, data: { capabilities: expect.arrayContaining([
+      expect.objectContaining({ providerId: 'agy', modelSelectionAvailable: false, inferenceAvailable: false, sandboxModeSupported: false }),
+    ]) } })
+    expect(listModels).not.toHaveBeenCalled()
+  })
+
   it('uses a fake adapter, reports capabilities, and excludes caller-controlled process data', async () => {
     grantCli()
     const infer = vi.fn(async () => ({ outputText: 'synthetic answer', inputTokens: 2, outputTokens: 3 }))

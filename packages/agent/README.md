@@ -152,14 +152,14 @@ Codex uses a fixed custom read-only permission profile and isolated temporary
 working directory. Its effective filesystem and network policy has been
 checked on this macOS host; native Windows remains a separate gate.
 
-AGY discovery, status, model listing, and native login remain available.
+AGY version, documented login status, and native login remain available. Model
+listing and selection stay disabled while product inference is fail-closed.
 Product inference is disabled because AGY loads hooks from mutable global,
 workspace, and plugin files; its documented session settings do not disable all
 hook sources. A preflight cannot prevent a profile change racing process
 startup. Re-enable inference only after isolated native authentication and
 startup are verified with synthetic hooks and concurrent profile changes.
 Previously observed local responses do not establish this security boundary.
-Model discovery includes the model IDs exposed by the installed CLI.
 
 Claude Code discovery and status do not imply inference entitlement. Anthropic's
 current setup guide says the free Claude.ai plan does not include Claude Code
