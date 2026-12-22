@@ -149,8 +149,11 @@ Unit tests inject a fake process runner. Production adapters use the native
 provider authentication profile and a temporary working directory; prompts go
 over stdin and credentials are not copied into QA Studio.
 Codex uses a fixed custom read-only permission profile and isolated temporary
-working directory. Its effective filesystem and network policy has been
-checked on this macOS host; native Windows remains a separate gate.
+working directory. A real authenticated call returned the expected answer,
+but the CLI still attempted profile-installed MCP startup despite tested
+configuration overrides. Codex product inference remains unaccepted until
+that native profile can be isolated without losing the user's login; native
+Windows remains a separate gate.
 
 AGY version, documented login status, and native login remain available. Model
 listing and selection stay disabled while product inference is fail-closed.
