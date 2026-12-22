@@ -9,6 +9,7 @@ const run = (command, args) => {
 }
 
 const npm = process.platform === "win32" ? "npm.cmd" : "npm"
+run(npm, ["ci"])
 run(npm, ["run", "verify:public"])
 run("git", ["diff", "--check"])
 
