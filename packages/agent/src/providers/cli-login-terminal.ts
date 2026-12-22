@@ -50,9 +50,26 @@ export class NativeCliLoginTerminalLauncher implements CliLoginTerminalLauncher 
       return spawnDetached(terminal.executablePath, ['-w', '-1', 'new-tab', '-d', os.homedir(), executablePath, ...args])
     }
     if (process.platform === 'linux') {
-      const terminal = await this.resolver.resolve('x-terminal-emulator')
-      if (!terminal.trusted || !terminal.executablePath) return false
-      return spawnDetached(terminal.executablePath, ['-e', executablePath, ...args])
+      const terminals = [
+        { command: 'x-terminal-emulator', args: ['-e'] },
+        { command: 'gnome-terminal', args: ['--'] },
+        { command: 'konsole', args: ['-e'] },
+        { command: 'xfce4-terminal', args: ['-x'] },
+        { command: 'mate-terminal', args: ['--'] },
+        { command: 'tilix', args: ['-e'] },
+        { command: 'xterm', args: ['-e'] },
+        { command: 'kitty', args: ['-e'] },
+        { command: 'alacritty', args: ['-e'] },
+        { command: 'foot', args: ['-e'] },
+        { command: 'wezterm', args: ['start', '--'] },
+      ] as const
+      for (const terminal of terminals) {
+        const resolved = await this.resolver.resolve(terminal.command)
+        if (resolved.trusted && resolved.executablePath) {
+          return spawnDetached(resolved.executablePath, [...terminal.args, executablePath, ...args])
+        }
+      }
+      return false
     }
     return false
   }
