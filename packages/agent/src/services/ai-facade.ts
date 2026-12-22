@@ -502,6 +502,11 @@ export class AgentAiFacade {
         }
         if (response.data.length < OPENROUTER_MODEL_PAGE_SIZE) return { ok: true, models: modelIds }
       }
+      const overflow = await requestJson(
+        cloudEndpoint('openrouter', `/api/v1/models/user?limit=${OPENROUTER_MODEL_PAGE_SIZE}&offset=${OPENROUTER_MODEL_MAX_PAGES * OPENROUTER_MODEL_PAGE_SIZE}`),
+        { headers: cloudHeaders('openrouter', key) },
+      )
+      if (overflow && Array.isArray(overflow.data) && overflow.data.length === 0) return { ok: true, models: modelIds }
       return genericCloudProviderError()
     })
   }

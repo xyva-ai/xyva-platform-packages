@@ -104,6 +104,17 @@ describe('cloud AI providers', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('accepts an exact 300-model OpenRouter catalog after an empty overflow probe', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ data: Array.from({ length: 100 }, (_, index) => ({ id: `vendor/model-${index}` })) }))
+      .mockResolvedValueOnce(json({ data: Array.from({ length: 100 }, (_, index) => ({ id: `vendor/model-${index + 100}` })) }))
+      .mockResolvedValueOnce(json({ data: Array.from({ length: 100 }, (_, index) => ({ id: `vendor/model-${index + 200}` })) }))
+      .mockResolvedValueOnce(json({ data: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(facade.listModels({ provider: 'openrouter', key: 'router-key' })).resolves.toMatchObject({ ok: true, models: expect.arrayContaining(['vendor/model-0', 'vendor/model-299']) })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
   it('separates OpenAI reasoning from visible output usage', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({
       output: [{ content: [{ type: 'output_text', text: 'answer' }] }],
