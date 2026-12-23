@@ -67,10 +67,10 @@ dedicated profile remain unverified.
 An execution request needs all of the following: the QA Studio bridge
 capability, local bridge opt-in, a persisted non-secret per-provider
 grant, a supported local version, and an authenticated documented CLI status.
-The paired QA Studio session is the local consent surface for this persisted
-grant; it is not an additional Agent-side approval prompt. Pair only with a
-session trusted to administer provider grants. Every inference still needs a
-separate signed, workspace/request-bound portal grant.
+The provider grant is created locally through the Agent CLI by an authorized
+user. A paired QA Studio session can inspect and revoke the persisted grant,
+but cannot create it. Every inference still needs a separate signed,
+workspace/request-bound portal grant.
 Cancelling a task remains allowed to its owning QA socket even if its grant is
 withdrawn, because cancellation can only reduce provider activity.
 
