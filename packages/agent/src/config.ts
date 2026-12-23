@@ -12,7 +12,7 @@ import type {
 import { CLI_PROVIDER_IDS_V1, PROVIDER_IDS_V1, type CliProviderIdV1, type ProviderIdV1 } from '@xyva/contracts'
 
 import { getXyvaDir } from './auth.js'
-import { isSealedSecret, readPrivateFile, sealSecret, SecureStoreError, unsealSecret, writePrivateFile } from './secure-store.js'
+import { ensurePrivateDirectory, isSealedSecret, readPrivateFile, sealSecret, SecureStoreError, unsealSecret, writePrivateFile } from './secure-store.js'
 
 export interface AgentConfig {
   aiProvider: ProviderIdV1 | null
@@ -61,23 +61,12 @@ function getConfigPath() {
 function withConfigWriteLock<T>(write: () => T): T {
   const configPath = getConfigPath()
   const lockPath = `${configPath}.lock`
-  fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 })
-  const deadline = Date.now() + 5_000
-  let descriptor: number | null = null
-  while (descriptor === null) {
-    try {
-      descriptor = fs.openSync(lockPath, 'wx', 0o600)
-      fs.writeSync(descriptor, `${process.pid}:${Date.now()}`)
-    } catch (error) {
-      if (descriptor !== null) {
-        fs.closeSync(descriptor)
-        descriptor = null
-        fs.rmSync(lockPath, { force: true })
-      }
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (Date.now() >= deadline) throw new Error('Agent configuration is busy; retry the update.')
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
-    }
+  ensurePrivateDirectory(path.dirname(configPath))
+  let descriptor: number
+  try { descriptor = fs.openSync(lockPath, 'wx', 0o600) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Agent configuration is busy; retry the update.')
+    throw error
   }
   try { return write() }
   finally {
@@ -393,9 +382,21 @@ export function isProviderGrantedToFlow(providerId: ProviderIdV1): boolean {
 
 /** Local, non-secret consent for the separate QA Studio CLI bridge. */
 export function isQaCliProviderGranted(providerId: unknown): boolean {
+  if (fs.existsSync(`${getConfigPath()}.lock`)) return false
   return typeof providerId === 'string'
     && CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1)
     && loadConfig().qaCliProviderGrants.includes(providerId as CliProviderIdV1)
+}
+
+/** Linearize the final grant/deadline check with starting the provider process. */
+export function withQaCliProviderGrantAtProcessStart<T>(providerId: CliProviderIdV1, deadlineMs: number, start: () => T): T {
+  return withConfigWriteLock(() => {
+    if (!loadConfigForMutation().qaCliProviderGrants.includes(providerId)
+      || !Number.isFinite(deadlineMs) || deadlineMs <= performance.now()) {
+      throw new Error('CLI provider grant was revoked or expired before inference process start')
+    }
+    return start()
+  })
 }
 
 export function setQaCliProviderGrant(providerId: unknown, granted: unknown): boolean {

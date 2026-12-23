@@ -122,6 +122,16 @@ function assertPrivateDirectory(directory: string): void {
   assertPrivateMode(directory, 0o700)
 }
 
+/** Create or validate a private state root before any ordinary file is opened beneath it. */
+export function ensurePrivateDirectory(directory: string): void {
+  if (process.platform === 'win32') {
+    loadWindowsSecureStore().ensureTrustedRoot(path.resolve(directory))
+    return
+  }
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  assertPrivateDirectory(directory)
+}
+
 function assertPrivateFile(filePath: string): void {
   assertPrivatePath(filePath)
   assertPrivateMode(filePath, 0o600)

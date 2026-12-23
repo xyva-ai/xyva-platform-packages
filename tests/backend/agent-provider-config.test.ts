@@ -11,13 +11,16 @@ import {
   getConfigSummary,
   getProviderConfigurationStatuses,
   getProviderConfigurationStatusesWithFlowGrants,
+  isQaCliProviderGranted,
   loadConfig,
   resolveProviderRuntime,
   saveConfig,
   saveProviderConfiguration,
   setQaCliProviderGrant,
   setFlowProviderGrant,
+  withQaCliProviderGrantAtProcessStart,
 } from '../../packages/agent/src/config.js'
+import { ensurePrivateDirectory } from '../../packages/agent/src/secure-store.js'
 import { readPrivateFile, writePrivateFile } from '../../packages/agent/src/secure-store.js'
 
 const stateDirectories: string[] = []
@@ -47,6 +50,28 @@ afterEach(() => {
 })
 
 describe('agent provider configuration', () => {
+  it('fails closed while any config writer lock exists and allows a deliberate recovery after it is removed', () => {
+    const directory = useIsolatedState()
+    ensurePrivateDirectory(directory)
+    const lockPath = path.join(directory, 'config.json.lock')
+    fs.writeFileSync(lockPath, '')
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+    expect(() => setQaCliProviderGrant('codex', true)).toThrow(/busy/u)
+    fs.rmSync(lockPath)
+    expect(() => setQaCliProviderGrant('codex', true)).not.toThrow()
+    expect(fs.existsSync(lockPath)).toBe(false)
+    expect(isQaCliProviderGranted('codex')).toBe(true)
+    let started = false
+    expect(withQaCliProviderGrantAtProcessStart('codex', performance.now() + 1_000, () => {
+      expect(fs.existsSync(lockPath)).toBe(true)
+      expect(() => setQaCliProviderGrant('codex', false)).toThrow(/busy/u)
+      started = true
+      return 'spawned'
+    })).toBe('spawned')
+    expect(started).toBe(true)
+    expect(isQaCliProviderGranted('codex')).toBe(true)
+  })
+
   it('does not let a stale general config write restore a revoked CLI grant', () => {
     useIsolatedState()
     setQaCliProviderGrant('codex', true)
@@ -137,17 +162,16 @@ describe('agent provider configuration', () => {
 
   it('migrates retired Gemini API and CLI state without blocking provider settings', () => {
     const directory = useIsolatedState()
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
-    fs.chmodSync(directory, 0o700)
+    ensurePrivateDirectory(directory)
     const configPath = path.join(directory, 'config.json')
-    fs.writeFileSync(configPath, JSON.stringify({
+    writePrivateFile(configPath, JSON.stringify({
       aiProvider: 'gemini',
       aiApiKeys: { gemini: 'legacy-gemini-secret' },
       aiDefaultModels: { gemini: 'gemini-2.5-flash' },
       flowProviderGrants: ['gemini'],
       qaCliProviderGrants: ['gemini'],
       port: 7900,
-    }), { mode: 0o600 })
+    }))
 
     expect(() => saveProviderConfiguration({ providerId: 'ollama', defaultModel: 'gemma3:4b' })).not.toThrow()
     expect(loadConfig()).toMatchObject({ aiApiKeys: {}, flowProviderGrants: [], qaCliProviderGrants: [] })
@@ -157,17 +181,16 @@ describe('agent provider configuration', () => {
 
   it('migrates a legacy anthropic alias while preserving the latest config fields', () => {
     const directory = useIsolatedState()
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
-    fs.chmodSync(directory, 0o700)
+    ensurePrivateDirectory(directory)
     const configPath = path.join(directory, 'config.json')
-    fs.writeFileSync(configPath, JSON.stringify({
+    writePrivateFile(configPath, JSON.stringify({
       aiProvider: 'anthropic',
       aiApiKeys: { anthropic: 'legacy-anthropic-secret' },
       aiDefaultModels: { anthropic: 'claude-sonnet-4' },
       flowProviderGrants: [],
       qaCliProviderGrants: ['codex'],
       port: 7907,
-    }), { mode: 0o600 })
+    }))
 
     expect(loadConfig()).toMatchObject({
       aiProvider: 'claude', aiApiKeys: { claude: 'legacy-anthropic-secret' },

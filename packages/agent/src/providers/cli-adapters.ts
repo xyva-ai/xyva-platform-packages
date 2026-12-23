@@ -20,7 +20,7 @@ import type {
   CliProviderId,
   CliVersionStatus,
 } from './cli-types.js'
-import { isQaCliProviderGranted } from '../config.js'
+import { isQaCliProviderGranted, withQaCliProviderGrantAtProcessStart } from '../config.js'
 
 const MAX_PROMPT_BYTES = 32 * 1024
 const MAX_OUTPUT_BYTES = 256 * 1024
@@ -283,17 +283,13 @@ export class GenericCliAdapter implements CliProviderAdapter {
       // The authorized local CLI user owns native authentication. Keep the
       // session in that user's profile; never copy credentials into QA Studio.
       const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
-      if ((request as InternalCliInferenceRequest)[AUTHORIZED_REQUEST] === true
-        && (!isQaCliProviderGranted(this.providerId)
-          || !Number.isFinite(request.authorizationDeadlineMs)
-          || request.authorizationDeadlineMs! <= performance.now())) {
-        throw new Error('CLI provider grant was revoked or expired before inference process start')
-      }
-      const result = await this.runner.run({
-        command: resolved.executablePath,
-        args: invocation,
-        cwd: taskDirectory, env: executionEnvironment, stdin: this.executionInput(request.prompt), signal: lease.signal, timeoutMs: INFERENCE_TIMEOUT_MS, maxStdoutBytes: MAX_OUTPUT_BYTES, maxStderrBytes: MAX_OUTPUT_BYTES,
+      const start = () => this.runner.run({
+        command: resolved.executablePath!, args: invocation,
+        cwd: taskDirectory!, env: executionEnvironment, stdin: this.executionInput(request.prompt), signal: lease.signal, timeoutMs: INFERENCE_TIMEOUT_MS, maxStdoutBytes: MAX_OUTPUT_BYTES, maxStderrBytes: MAX_OUTPUT_BYTES,
       })
+      const result = (request as InternalCliInferenceRequest)[AUTHORIZED_REQUEST] === true
+        ? await withQaCliProviderGrantAtProcessStart(this.providerId, request.authorizationDeadlineMs!, start)
+        : await start()
       if (result.cancelled) throw new Error('CLI inference cancelled')
       if (result.timedOut) throw new Error('CLI inference timed out')
       if (result.outputLimitExceeded) throw new Error('CLI inference exceeded output limit')
