@@ -149,6 +149,21 @@ describe('provider CLI bridge v1', () => {
     expect(response(socket, 'revoke-disabled')).toMatchObject({ data: { status: 'completed', enabled: false } })
   })
 
+  it('does not execute authentication probes before bridge opt-in and performs only one probe after opt-in', async () => {
+    const discover = vi.fn(async () => discovery('codex'))
+    const socket = new FakeWebSocket(); authorizeQa(socket)
+    registerTestHandlers({ cliRegistry: fakeRegistry({ discover }) })
+    await call(socket, 'cap-disabled', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-disabled-auth', capabilityRevision: 2 }])
+    expect(discover).not.toHaveBeenCalled()
+
+    process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE = '1'
+    await call(socket, 'cap-enabled', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-enabled-auth', capabilityRevision: 2 }])
+    expect(discover).toHaveBeenCalledOnce()
+    expect(discover).toHaveBeenCalledWith(undefined, { checkAuthentication: true })
+    await call(socket, 'cap-enabled-refresh', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-enabled-auth-2', capabilityRevision: 2 }])
+    expect(discover).toHaveBeenCalledOnce()
+  })
+
   it('is default-deny until both local feature activation and QA consent exist', async () => {
     const socket = new FakeWebSocket()
     authorizeQa(socket)
@@ -265,8 +280,8 @@ describe('provider CLI bridge v1', () => {
   ])('normalizes %s from capability discovery without leaking it to the WebSocket client', async (_label, status) => {
     grantCli()
     const socket = new FakeWebSocket(); authorizeQa(socket)
-    const registry = fakeRegistry({})
-    registerTestHandlers({ cliRegistry: { ...registry, status } })
+    const registry = fakeRegistry({ discover: status as CliProviderAdapter['discover'] })
+    registerTestHandlers({ cliRegistry: registry })
     await call(socket, 'canary-failure', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-canary' }])
 
     const failure = response(socket, 'canary-failure')

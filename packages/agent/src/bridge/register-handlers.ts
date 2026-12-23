@@ -138,6 +138,23 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
 
   const aiService = new AgentAiFacade()
   const cliRegistry = _options.cliRegistry || new CliAdapterRegistry()
+  type CliDiscoverySnapshot = Awaited<ReturnType<CliAdapterRegistry['status']>>
+  let cliDiscoveryCache: { expiresAt: number; statuses: CliDiscoverySnapshot } | null = null
+  let cliDiscoveryPending: Promise<CliDiscoverySnapshot> | null = null
+  const discoverCliStatuses = async (): Promise<CliDiscoverySnapshot> => {
+    if (cliDiscoveryCache && cliDiscoveryCache.expiresAt > Date.now()) return cliDiscoveryCache.statuses
+    if (cliDiscoveryPending) return cliDiscoveryPending
+    const pending = Promise.all(CLI_PROVIDER_IDS_V1.map(async (providerId) => {
+      const adapter = cliRegistry.get(providerId)
+      return adapter ? adapter.discover(undefined, { checkAuthentication: true }) : undefined
+    })).then((results) => results.filter((status) => status !== undefined)).then((statuses) => {
+      cliDiscoveryCache = { expiresAt: Date.now() + 5_000, statuses }
+      return statuses
+    })
+    cliDiscoveryPending = pending
+    try { return await pending }
+    finally { if (cliDiscoveryPending === pending) cliDiscoveryPending = null }
+  }
   const activeCliRequests = new Set<ActiveCliRequest>()
   const cliGrantValidator = _options.cliGrantValidator
     ?? (_options.credentials
@@ -223,12 +240,8 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     try { request = validateProviderCliCapabilitiesRequestV1(requestValue) } catch { return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: bridgeRequestId(requestValue), code: 'invalid_request', retryable: false }) }
     if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
     try {
-      const statusByProvider = new Map((await cliRegistry.status()).map((status) => [status.providerId, status]))
-      await Promise.all(CLI_PROVIDER_IDS_V1.map(async (providerId) => {
-        const adapter = cliRegistry.get(providerId)
-        if (adapter) statusByProvider.set(providerId, await adapter.discover(undefined, { checkAuthentication: true }))
-      }))
-      const statuses = [...statusByProvider.values()]
+      const bridgeEnabled = cliFeatureEnabled(ws)
+      const statuses = bridgeEnabled ? await discoverCliStatuses() : await cliRegistry.status()
       const providerIds = request.capabilityRevision === 2
         ? CLI_PROVIDER_IDS_V1
         : CLI_PROVIDER_IDS_V1.filter((providerId) => providerId !== 'agy')

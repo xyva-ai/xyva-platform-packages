@@ -244,6 +244,9 @@ export class GenericCliAdapter implements CliProviderAdapter {
   }
 
   public async infer(request: CliInferenceRequest): Promise<CliInferenceResult> {
+    if (this.providerId === 'agy' && !isCliProviderExecutionSupported(this.providerId)) {
+      throw new Error('AGY inference is disabled because no verified per-invocation lifecycle-hook isolation is available')
+    }
     const adapterTestMode = process.env.NODE_ENV === 'test' && (
       process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE === '1'
       || (this.providerId === 'codex' && process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE === '1')

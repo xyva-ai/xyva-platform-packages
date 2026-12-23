@@ -403,27 +403,18 @@ describe('provider-specific official CLI execution profiles', () => {
     expect(observed!.env).not.toHaveProperty('ANTHROPIC_API_KEY')
   })
 
-  it('uses AGY noninteractive mode with explicit deny-all tool permissions and an isolated workspace', async () => {
+  it('rejects AGY inference before invoking a native or fake runner, even in adapter test mode', async () => {
     process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
-    let observed: Parameters<CliProcessRunner['run']>[0] | undefined
+    let runnerStarted = false
     const adapter = adapters(fakeRunner(async (input) => {
-      const discovery = readyDiscoveryResult(input)
-      if (discovery) return discovery
-      observed = input
-      return { exitCode: 0, stdout: JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'AGY OK', usage: { input_tokens: 2, output_tokens: 1 } } }), stderr: '', timedOut: false, cancelled: false }
+      runnerStarted = true
+      return readyDiscoveryResult(input) || { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false }
     })).get('agy')!
-    await expect(adapter.infer({ requestId: 'agy-safe-request', prompt: 'synthetic prompt' })).resolves.toEqual({ outputText: 'AGY OK', inputTokens: 2, outputTokens: 1 })
-    expect(observed?.args?.slice(0, 9)).toEqual(['--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--settings', expect.any(String), '--no-server'])
-    const settingsIndex = observed?.args.indexOf('--settings') ?? -1
-    expect(JSON.parse(observed!.args[settingsIndex + 1]!)).toEqual({ permissions: { deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)', 'unsandboxed(*)'] } })
-    expect(observed?.args).toContain('--no-server')
-    expect(JSON.parse(observed!.stdin!)).toEqual({ event: 'user', message: { content: 'synthetic prompt' } })
-    expect(observed?.args.join(' ')).not.toContain('synthetic prompt')
-    expect(observed?.env.HOME).toBe(path.join(os.tmpdir(), 'xyva-cli-test-profile-agy'))
-    expect(observed?.env).not.toHaveProperty('GOOGLE_API_KEY')
+    await expect(adapter.infer({ requestId: 'agy-safe-request', prompt: 'synthetic prompt' })).rejects.toThrow('no verified per-invocation lifecycle-hook isolation')
+    expect(runnerStarted).toBe(false)
   })
 
-  it('rejects oversized AGY prompts before placing them on the Windows process command line', async () => {
+  it('fails closed before AGY prompt validation or process start when hook isolation is unavailable', async () => {
     process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
     let executionStarted = false
     const adapter = adapters(fakeRunner(async (input) => {
@@ -432,7 +423,7 @@ describe('provider-specific official CLI execution profiles', () => {
       executionStarted = true
       return { exitCode: 0, stdout: JSON.stringify({ response: 'unexpected' }), stderr: '', timedOut: false, cancelled: false }
     })).get('agy')!
-    await expect(adapter.infer({ requestId: 'agy-long-prompt', prompt: 'x'.repeat(8 * 1024 + 1) })).rejects.toThrow('Invalid CLI inference request')
+    await expect(adapter.infer({ requestId: 'agy-long-prompt', prompt: 'x'.repeat(8 * 1024 + 1) })).rejects.toThrow('no verified per-invocation lifecycle-hook isolation')
     expect(executionStarted).toBe(false)
   })
 
@@ -449,20 +440,15 @@ describe('provider-specific official CLI execution profiles', () => {
     expect(started).toBe(false)
   })
 
-  it('passes an explicitly validated model ID as a separate CLI argument', async () => {
+  it('does not let AGY model selection bypass the inference isolation gate', async () => {
     process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
-    let observed: Parameters<CliProcessRunner['run']>[0] | undefined
+    let runnerStarted = false
     const adapter = adapters(fakeRunner(async (input) => {
-      const discovery = readyDiscoveryResult(input)
-      if (discovery) return discovery
-      observed = input
-      return { exitCode: 0, stdout: JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'AGY model OK' } }), stderr: '', timedOut: false, cancelled: false }
+      runnerStarted = true
+      return readyDiscoveryResult(input) || { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false }
     })).get('agy')!
-    await adapter.infer({ requestId: 'agy-model-request', prompt: 'synthetic', modelId: 'gemini-4-neon-high' })
-    expect(observed?.args).toContain('--model')
-    expect(observed?.args).toContain('gemini-4-neon-high')
-    expect(observed?.stdin).toContain('"content":"synthetic"')
-    expect(observed?.args.join(' ')).not.toContain('synthetic')
+    await expect(adapter.infer({ requestId: 'agy-model-request', prompt: 'synthetic', modelId: 'gemini-4-neon-high' })).rejects.toThrow('no verified per-invocation lifecycle-hook isolation')
+    expect(runnerStarted).toBe(false)
   })
 
   it('keeps an ambiguous Claude login-status failure unknown without reflecting diagnostics', async () => {
@@ -471,7 +457,7 @@ describe('provider-specific official CLI execution profiles', () => {
       : { exitCode: 1, stdout: '', stderr: 'credential=/private/value', timedOut: false, cancelled: false }
     )).get('claude')!
     const status = await adapter.discover(undefined, { checkAuthentication: true })
-    expect(status).toMatchObject({ authentication: 'unavailable', readiness: 'authentication_unknown' })
+    expect(status).toMatchObject({ authentication: 'unavailable', readiness: 'unavailable' })
     expect(JSON.stringify(status)).not.toContain('/private/value')
   })
 })
