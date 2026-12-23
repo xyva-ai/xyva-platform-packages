@@ -518,6 +518,22 @@ describe('trusted command and request lifecycle policy', () => {
     } finally { await fs.rm(home, { recursive: true, force: true }) }
   })
 
+  it.skipIf(process.platform === 'win32')('resolves the official Claude native installer symlink under .local/share/claude', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-claude-native-home-'))
+    try {
+      const versionRoot = path.join(home, '.local', 'share', 'claude', 'versions')
+      const binDir = path.join(home, '.local', 'bin')
+      const cli = path.join(versionRoot, '2.1.355')
+      await fs.mkdir(versionRoot, { recursive: true })
+      await fs.mkdir(binDir, { recursive: true })
+      await fs.writeFile(cli, '#!/usr/bin/env node\nconsole.log("2.1.355")\n', { mode: 0o755 })
+      await fs.symlink(cli, path.join(binDir, 'claude'))
+      const resolver = new TrustedCliCommandResolver({ env: { PATH: binDir }, cwd: process.cwd(), homeDir: home, platform: process.platform })
+      const resolution = await resolver.resolve('claude')
+      expect(resolution).toMatchObject({ trusted: true, executablePath: await fs.realpath(cli), installationKind: 'user-managed' })
+    } finally { await fs.rm(home, { recursive: true, force: true }) }
+  })
+
   it('rejects PATH hijacking from a temporary directory before the runner is called', async () => {
     process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-hijack-'))

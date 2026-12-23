@@ -15,6 +15,7 @@ function rootsFor(platform: NodeJS.Platform, homeDir: string, env: NodeJS.Proces
   if (platform === 'win32') {
     return [
       env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), path.join(homeDir, '.local', 'bin'), path.join(homeDir, '.npm-global'), path.join(homeDir, 'AppData', 'Roaming', 'npm'),
+      path.join(homeDir, '.local', 'share', 'claude'),
       // Windows protects this directory and uses it for app execution aliases such as wt.exe.
       env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'),
     ].filter((root): root is string => Boolean(root)).map((root) => ({ root, kind: root.includes('npm') ? 'npm-global' : root.includes(homeDir) ? 'user-managed' : 'system' }))
@@ -22,6 +23,7 @@ function rootsFor(platform: NodeJS.Platform, homeDir: string, env: NodeJS.Proces
   return [
     { root: '/usr/bin', kind: 'system' }, { root: '/usr/local', kind: 'system' }, { root: '/opt/homebrew', kind: 'system' }, { root: '/opt', kind: 'system' },
     { root: path.join(homeDir, '.local', 'bin'), kind: 'user-managed' }, { root: path.join(homeDir, '.npm-global'), kind: 'npm-global' },
+    { root: path.join(homeDir, '.local', 'share', 'claude'), kind: 'user-managed' },
     { root: path.join(homeDir, '.volta'), kind: 'user-managed' }, { root: path.join(homeDir, '.fnm'), kind: 'user-managed' }, { root: path.join(homeDir, '.nvm'), kind: 'user-managed' },
     { root: path.join(homeDir, '.nvm', 'versions'), kind: 'user-managed' },
   ]
