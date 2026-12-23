@@ -192,7 +192,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
       return this.status(version, true, 'authentication_unknown', 'CLI is installed; authentication was not checked.', resolved.installationKind)
     }
     const authentication = await this.authenticationStatus(resolved.executablePath, signal)
-    const executionBlocked = this.providerId === 'agy' && !isCliProviderExecutionSupported(this.providerId)
+    const executionBlocked = !isCliProviderExecutionSupported(this.providerId)
     const readiness = executionBlocked
       ? 'unavailable'
       : authentication === 'authenticated'
@@ -202,7 +202,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
         : 'authentication_unknown'
     return {
       ...this.status(version, true, readiness, executionBlocked
-        ? 'AGY is installed, but product inference is unavailable until hook and credential isolation are verified.'
+        ? `${this.definition.displayName} is installed, but product inference is unavailable until process, hook, and credential isolation are verified.`
         : authentication === 'authenticated' ? 'CLI is installed and authenticated.' : authentication === 'not_authenticated' ? 'CLI is installed; login is required.' : 'CLI is installed; authentication was not confirmed.', resolved.installationKind),
       authentication,
     }
@@ -377,7 +377,10 @@ export function isCliProviderExecutionSupported(providerId: CliProviderId): bool
   // A preflight cannot bind those mutable files to process startup, and AGY
   // exposes no documented session flag that disables every hook source.
   // Keep discovery/login available, but fail closed for product inference.
-  return providerId === 'codex' || providerId === 'claude'
+  // Claude's --restricted mode still permits hooks/plugins and MCP servers
+  // supplied through enabled configuration sources. Keep product inference
+  // disabled until startup isolation is demonstrated for the supported CLI.
+  return providerId === 'codex'
 }
 
 function parseCodexJsonl(stdout: string): CliInferenceResult {

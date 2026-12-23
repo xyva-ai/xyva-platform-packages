@@ -10,7 +10,7 @@ client.
 | Provider | Discovery | Synthetic adapter profile | Real product execution |
 | --- | --- | --- | --- |
 | Codex CLI | Secret-free version plus login-status probe in a private dedicated profile | Fixed `exec` arguments, explicit custom read-only permission profile, stdin prompt in a temporary working directory, and dedicated private `CODEX_HOME` with file-backed auth inside that profile; credentials are never copied from the user's normal Codex profile | Not accepted for product execution yet; private profile provisioning and login launch are implemented but need a real authenticated inference and no-MCP-startup verification. Native Windows remains unaccepted. |
-| Claude Code | Secret-free version plus documented JSON login status | Fixed print/JSON/no-session/no-tool/restricted arguments and stdin prompt in a temporary working directory using the native auth profile | Conditional local candidate; provider operating mode and native device evidence remain unaccepted |
+| Claude Code | Secret-free version plus documented JSON login status | Fixed print/JSON/no-session/no-tool/restricted arguments and stdin prompt in a temporary working directory using the native auth profile | Product inference disabled; `--restricted` still permits hooks, plugins, and MCP startup through configuration sources, so startup isolation is not established |
 | Google Antigravity CLI (`agy`) | Version and documented login status in a dedicated private `HOME` | Model query and inference stay blocked; native login is opened inside the dedicated profile | No product inference or model selection until isolated native authentication, terminal sandbox behavior, and startup are verified against synthetic hooks and concurrent profile changes |
 
 The provider CLI bridge is default-off. Operators enable it with
@@ -27,12 +27,25 @@ and plugin hook roots, while inference uses a private workspace and requests
 the documented terminal sandbox. The personal desktop D-Bus session is not
 forwarded, because that would expose a shared user keyring and other desktop
 services to the provider process. Native AGY authentication may consequently
-remain unavailable when it requires that shared keyring. This boundary has not yet passed
-synthetic hook, sandbox, and concurrent-change tests, so the Foundation still
-rejects all AGY product inference. Discovery, status, and login remain
-available. A
-previous local low-effort Neon response is historical evidence only and does
-not establish a secure product boundary. QA Studio browser tests remain mocks.
+remain unavailable when it requires that shared keyring.
+
+A controlled macOS security probe against AGY 1.6.2 used a synthetic
+workspace-level `SessionStart` hook and the same `--sandbox` and deny-all
+settings used by the adapter. The hook ran, wrote a marker inside its temporary
+workspace, and also wrote a second marker into the local XYVA Agent profile
+outside that workspace. The CLI returned the requested short response. Both
+markers and the temporary workspace were removed after the probe. This proves
+that `--sandbox` does not contain workspace hook commands; it is not a safe
+substitute for hook isolation. The Foundation still rejects all AGY product
+model discovery and inference. Discovery, status, and login remain available.
+The probe is local CLI evidence, not product acceptance, and the adapter still
+needs adversarial concurrent-profile-change tests before any future enablement.
+A follow-up with the correct hook schema in the private XYVA profile could not
+run the hook because that profile is still unauthenticated. A read-only
+`agy models` query in the separately authenticated normal profile returned
+23 models, including `gemini-4-neon-high`, `gemini-4-carbon-high`, and
+`gemini-4-carbon-medium`; this does not establish that the isolated profile can
+access those models. QA Studio browser tests remain mocks.
 
 Codex inference also remains disabled from customer/product acceptance until
 the new private profile has been authenticated and exercised. A real call

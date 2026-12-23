@@ -254,9 +254,9 @@ describe('provider CLI bridge v1', () => {
     const socket = new FakeWebSocket(); authorizeQa(socket)
     await call(socket, 'claude-capabilities', 'providerCliCapabilitiesV1', [{ schemaVersion: 1, requestId: 'cap-claude', capabilityRevision: 2 }])
     await call(socket, 'claude-infer', 'providerCliInferV1', [{ schemaVersion: 1, requestId: 'infer-claude', providerId: 'claude', mode: 'read_only', authorizationGrant: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature', prompt: 'synthetic' }])
-    expect(response(socket, 'claude-capabilities')).toMatchObject({ ok: true, data: { capabilities: expect.arrayContaining([expect.objectContaining({ providerId: 'claude', enabled: true, modes: ['read_only'] }), expect.objectContaining({ providerId: 'codex', enabled: false }), expect.objectContaining({ providerId: 'agy', enabled: false, modes: [] })]) } })
-    expect(response(socket, 'claude-infer')).toMatchObject({ ok: true, data: { status: 'completed', providerId: 'claude', outputText: 'Claude synthetic answer' } })
-    expect(infer).toHaveBeenCalledOnce()
+    expect(response(socket, 'claude-capabilities')).toMatchObject({ ok: true, data: { capabilities: expect.arrayContaining([expect.objectContaining({ providerId: 'claude', enabled: false, inferenceAvailable: false, modes: [] }), expect.objectContaining({ providerId: 'codex', enabled: false }), expect.objectContaining({ providerId: 'agy', enabled: false, modes: [] })]) } })
+    expect(response(socket, 'claude-infer')).toMatchObject({ ok: true, data: { status: 'failed', code: 'feature_disabled' } })
+    expect(infer).not.toHaveBeenCalled()
   })
 
   it.each([
