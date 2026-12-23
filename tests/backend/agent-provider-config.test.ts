@@ -13,6 +13,7 @@ import {
   getProviderConfigurationStatusesWithFlowGrants,
   loadConfig,
   resolveProviderRuntime,
+  saveConfig,
   saveProviderConfiguration,
   setQaCliProviderGrant,
   setFlowProviderGrant,
@@ -46,6 +47,17 @@ afterEach(() => {
 })
 
 describe('agent provider configuration', () => {
+  it('does not let a stale general config write restore a revoked CLI grant', () => {
+    useIsolatedState()
+    setQaCliProviderGrant('codex', true)
+    const stale = loadConfig()
+    setQaCliProviderGrant('claude', true)
+    setQaCliProviderGrant('codex', false)
+    saveConfig({ ...stale, port: 7901 })
+    expect(loadConfig().qaCliProviderGrants).toEqual(['claude'])
+  })
+
+
   it('starts without a provider bias and reports readiness only for a complete selection', () => {
     useIsolatedState()
     expect(loadConfig().aiProvider).toBeNull()
@@ -141,6 +153,27 @@ describe('agent provider configuration', () => {
     expect(loadConfig()).toMatchObject({ aiApiKeys: {}, flowProviderGrants: [], qaCliProviderGrants: [] })
     expect(fs.readFileSync(configPath, 'utf8')).not.toContain('legacy-gemini-secret')
     expect(fs.readFileSync(configPath, 'utf8')).not.toContain('gemini')
+  })
+
+  it('migrates a legacy anthropic alias while preserving the latest config fields', () => {
+    const directory = useIsolatedState()
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+    fs.chmodSync(directory, 0o700)
+    const configPath = path.join(directory, 'config.json')
+    fs.writeFileSync(configPath, JSON.stringify({
+      aiProvider: 'anthropic',
+      aiApiKeys: { anthropic: 'legacy-anthropic-secret' },
+      aiDefaultModels: { anthropic: 'claude-sonnet-4' },
+      flowProviderGrants: [],
+      qaCliProviderGrants: ['codex'],
+      port: 7907,
+    }), { mode: 0o600 })
+
+    expect(loadConfig()).toMatchObject({
+      aiProvider: 'claude', aiApiKeys: { claude: 'legacy-anthropic-secret' },
+      aiDefaultModels: { claude: 'claude-sonnet-4' }, qaCliProviderGrants: ['codex'], port: 7907,
+    })
+    expect(fs.readFileSync(configPath, 'utf8')).not.toContain('anthropic')
   })
 
   it('refuses every provider mutation without changing malformed stored configuration', () => {

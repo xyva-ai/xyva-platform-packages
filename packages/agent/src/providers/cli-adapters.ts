@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 
 import { CliVersionManager } from './cli-version-manager.js'
 import { TrustedCliCommandResolver } from './cli-command-resolver.js'
@@ -37,6 +38,7 @@ type InternalCliInferenceRequest = CliInferenceRequest & { [AUTHORIZED_REQUEST]?
 export function inferAuthorizedCli(adapter: CliProviderAdapter, request: CliInferenceRequest): Promise<CliInferenceResult> {
   if (!isCliProviderExecutionSupported(adapter.providerId)) return Promise.reject(new Error('CLI provider execution is not safely supported'))
   if (!isQaCliProviderGranted(adapter.providerId)) return Promise.reject(new Error('CLI provider is not locally granted'))
+  if (!Number.isFinite(request.authorizationDeadlineMs) || request.authorizationDeadlineMs! <= performance.now()) return Promise.reject(new Error('CLI provider authorization expired'))
   return adapter.infer(Object.assign({ ...request }, { [AUTHORIZED_REQUEST]: true }) as InternalCliInferenceRequest)
 }
 
@@ -281,8 +283,11 @@ export class GenericCliAdapter implements CliProviderAdapter {
       // The authorized local CLI user owns native authentication. Keep the
       // session in that user's profile; never copy credentials into QA Studio.
       const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
-      if ((request as InternalCliInferenceRequest)[AUTHORIZED_REQUEST] === true && !isQaCliProviderGranted(this.providerId)) {
-        throw new Error('CLI provider grant was revoked before inference process start')
+      if ((request as InternalCliInferenceRequest)[AUTHORIZED_REQUEST] === true
+        && (!isQaCliProviderGranted(this.providerId)
+          || !Number.isFinite(request.authorizationDeadlineMs)
+          || request.authorizationDeadlineMs! <= performance.now())) {
+        throw new Error('CLI provider grant was revoked or expired before inference process start')
       }
       const result = await this.runner.run({
         command: resolved.executablePath,
@@ -378,7 +383,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
 }
 
 /** A provider may be discoverable before its command profile is safe to run. */
-export function isCliProviderExecutionSupported(providerId: CliProviderId): boolean {
+export function isCliProviderExecutionSupported(providerId: CliProviderId, platform: NodeJS.Platform = process.platform): boolean {
   // AGY hooks are loaded from independent global, workspace and plugin files.
   // A preflight cannot bind those mutable files to process startup, and AGY
   // exposes no documented session flag that disables every hook source.
@@ -386,7 +391,7 @@ export function isCliProviderExecutionSupported(providerId: CliProviderId): bool
   // Claude's --restricted mode still permits hooks/plugins and MCP servers
   // supplied through enabled configuration sources. Keep product inference
   // disabled until startup isolation is demonstrated for the supported CLI.
-  return providerId === 'codex'
+  return providerId === 'codex' && platform !== 'win32'
 }
 
 function parseCodexJsonl(stdout: string): CliInferenceResult {

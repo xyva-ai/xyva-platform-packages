@@ -42,6 +42,8 @@ export interface CliInferenceRequest {
   /** Caller-provided ID permits targeted cancellation; adapters generate one for isolated callers. */
   requestId?: string
   signal?: AbortSignal
+  /** Monotonic deadline issued by Foundation after one-time grant validation. */
+  authorizationDeadlineMs?: number
 }
 
 export interface CliInferenceResult {

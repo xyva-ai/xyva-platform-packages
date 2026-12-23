@@ -14,20 +14,20 @@ const grant = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.signature'
 const failureGrant = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzIifQ.signature'
 const abortGrant = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzMifQ.signature'
 const replayGrant = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzQifQ.signature'
-const context = { providerId: 'codex' as const, requestId: 'request-1' }
+const context = { providerId: 'codex' as const, requestId: 'request-1', sessionBinding: 'A'.repeat(43), requestHash: 'b'.repeat(64) }
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('provider CLI entitlement backchannel', () => {
   it('sends one short-lived signed grant only to the configured HTTPS portal and consumes it once', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, validForMs: 30_000 }), {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, sessionBinding: context.sessionBinding, requestHash: context.requestHash, validForMs: 30_000 }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(validateProviderCliGrant(credentials, grant, context)).resolves.toBe(true)
-    await expect(validateProviderCliGrant(credentials, grant, context)).resolves.toBe(false)
+    await expect(validateProviderCliGrant(credentials, grant, context)).resolves.toEqual(expect.any(Number))
+    await expect(validateProviderCliGrant(credentials, grant, context)).resolves.toBeNull()
     expect(fetchMock).toHaveBeenCalledOnce()
     const [url, init] = fetchMock.mock.calls[0]!
     expect(String(url)).toBe('https://qa.example.test/api/agent/provider-cli/consume')
@@ -42,8 +42,8 @@ describe('provider CLI entitlement backchannel', () => {
 
   it('fails closed on HTTP errors, malformed replies, and non-HTTPS portals', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{"ok":false}', { status: 403, headers: { 'content-type': 'application/json' } })))
-    await expect(validateProviderCliGrant(credentials, failureGrant, context)).resolves.toBe(false)
-    await expect(validateProviderCliGrant({ ...credentials, portalUrl: 'http://qa.example.test' }, grant, context)).resolves.toBe(false)
+    await expect(validateProviderCliGrant(credentials, failureGrant, context)).resolves.toBeNull()
+    await expect(validateProviderCliGrant({ ...credentials, portalUrl: 'http://qa.example.test' }, grant, context)).resolves.toBeNull()
   })
 
   it('rejects concurrent redemption of the same grant', async () => {
@@ -52,18 +52,18 @@ describe('provider CLI entitlement backchannel', () => {
     vi.stubGlobal('fetch', fetchMock)
     const first = validateProviderCliGrant(credentials, replayGrant, context)
     const second = validateProviderCliGrant(credentials, replayGrant, context)
-    await expect(second).resolves.toBe(false)
+    await expect(second).resolves.toBeNull()
     expect(fetchMock).toHaveBeenCalledOnce()
-    release(new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, validForMs: 30_000 }), { status: 200, headers: { 'content-type': 'application/json' } }))
-    await expect(first).resolves.toBe(true)
+    release(new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, sessionBinding: context.sessionBinding, requestHash: context.requestHash, validForMs: 30_000 }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    await expect(first).resolves.toEqual(expect.any(Number))
   })
 
   it('uses a monotonic lifetime even if the agent wall clock moves backwards', async () => {
     const wallClock = vi.spyOn(Date, 'now').mockReturnValueOnce(9_000_000_000_000).mockReturnValue(-9_000_000_000_000)
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, validForMs: 30_000 }), {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, workspaceId: null, providerId: context.providerId, requestId: context.requestId, sessionBinding: context.sessionBinding, requestHash: context.requestHash, validForMs: 30_000 }), {
       status: 200, headers: { 'content-type': 'application/json' },
     })))
-    await expect(validateProviderCliGrant(credentials, 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzUifQ.signature', context)).resolves.toBe(true)
+    await expect(validateProviderCliGrant(credentials, 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzUifQ.signature', context)).resolves.toEqual(expect.any(Number))
     expect(wallClock).not.toHaveBeenCalled()
     wallClock.mockRestore()
   })
@@ -79,7 +79,7 @@ describe('provider CLI entitlement backchannel', () => {
     const controller = new AbortController()
     const pending = validateProviderCliGrant(credentials, abortGrant, context, controller.signal)
     controller.abort()
-    await expect(pending).resolves.toBe(false)
+    await expect(pending).resolves.toBeNull()
     expect(capturedSignal?.aborted).toBe(true)
   })
 })

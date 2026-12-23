@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -55,6 +56,34 @@ function defaultAgentConfig(): AgentConfig {
 
 function getConfigPath() {
   return path.join(getXyvaDir(), 'config.json')
+}
+
+function withConfigWriteLock<T>(write: () => T): T {
+  const configPath = getConfigPath()
+  const lockPath = `${configPath}.lock`
+  fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 })
+  const deadline = Date.now() + 5_000
+  let descriptor: number | null = null
+  while (descriptor === null) {
+    try {
+      descriptor = fs.openSync(lockPath, 'wx', 0o600)
+      fs.writeSync(descriptor, `${process.pid}:${Date.now()}`)
+    } catch (error) {
+      if (descriptor !== null) {
+        fs.closeSync(descriptor)
+        descriptor = null
+        fs.rmSync(lockPath, { force: true })
+      }
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      if (Date.now() >= deadline) throw new Error('Agent configuration is busy; retry the update.')
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    }
+  }
+  try { return write() }
+  finally {
+    fs.closeSync(descriptor)
+    fs.rmSync(lockPath, { force: true })
+  }
 }
 
 function configSecretContext(field: string) {
@@ -210,7 +239,7 @@ export function loadConfig(): AgentConfig {
 
   try {
     const parsed = JSON.parse(raw) as Partial<StoredAgentConfig>
-    const config = fromStoredConfig(parsed)
+    let config = fromStoredConfig(parsed)
     const containsLegacySecrets = [
       ...Object.values(parsed.aiApiKeys || {}),
       parsed.gitlabToken,
@@ -227,7 +256,18 @@ export function loadConfig(): AgentConfig {
       || (parsed.qaCliProviderGrants || []).some(isRetiredGeminiProvider)
 
     if (containsLegacySecrets || containsNonCanonicalProviderKeys || containsRetiredProviderState) {
-      writePrivateFile(configPath, JSON.stringify(toStoredConfig(config), null, 2))
+      config = withConfigWriteLock(() => {
+        const latestRaw = readPrivateFile(configPath)
+        let latest: Partial<StoredAgentConfig> = {}
+        if (latestRaw !== null) {
+          const value: unknown = JSON.parse(latestRaw)
+          if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('invalid')
+          latest = value as Partial<StoredAgentConfig>
+        }
+        const normalized = fromStoredConfig(latest)
+        writePrivateFile(configPath, JSON.stringify(toStoredConfig(normalized), null, 2))
+        return normalized
+      })
     }
 
     return config
@@ -291,8 +331,12 @@ function loadConfigForMutation(): AgentConfig {
 }
 
 export function saveConfig(config: AgentConfig): AgentConfig {
-  writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig(config), null, 2))
-  return loadConfig()
+  return withConfigWriteLock(() => {
+    const latestCliGrants = loadConfigForMutation().qaCliProviderGrants
+    const merged = { ...config, qaCliProviderGrants: latestCliGrants }
+    writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig(merged), null, 2))
+    return fromStoredConfig(toStoredConfig(merged))
+  })
 }
 
 export function getConfigValue(key: keyof AgentConfig) {
@@ -356,12 +400,15 @@ export function isQaCliProviderGranted(providerId: unknown): boolean {
 
 export function setQaCliProviderGrant(providerId: unknown, granted: unknown): boolean {
   if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1) || typeof granted !== 'boolean') throw new Error('Invalid CLI provider grant')
-  const current = loadConfigForMutation()
-  const grants = new Set(current.qaCliProviderGrants)
-  if (granted) grants.add(providerId as CliProviderIdV1)
-  else grants.delete(providerId as CliProviderIdV1)
-  saveConfig({ ...current, qaCliProviderGrants: CLI_PROVIDER_IDS_V1.filter((candidate) => grants.has(candidate)) })
-  return granted
+  return withConfigWriteLock(() => {
+    const current = loadConfigForMutation()
+    const grants = new Set(current.qaCliProviderGrants)
+    if (granted) grants.add(providerId as CliProviderIdV1)
+    else grants.delete(providerId as CliProviderIdV1)
+    const merged = { ...current, qaCliProviderGrants: CLI_PROVIDER_IDS_V1.filter((candidate) => grants.has(candidate)) }
+    writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig(merged), null, 2))
+    return granted
+  })
 }
 
 export function setFlowProviderGrant(providerIdValue: unknown, grantedValue: unknown): AgentProviderConfigurationStatusWithFlowGrant {

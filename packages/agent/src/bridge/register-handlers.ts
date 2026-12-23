@@ -1,4 +1,6 @@
 import type { WebSocket } from 'ws'
+import { performance } from 'node:perf_hooks'
+import { createHash } from 'node:crypto'
 import {
   PROVIDER_IDS_V1,
   CLI_PROVIDER_IDS_V1,
@@ -12,6 +14,7 @@ import {
   type ProviderIdV1,
   validateProviderCliCancellationRequestV1,
   validateProviderCliCapabilitiesRequestV1,
+  providerCliRequestBindingInputV1,
   validateProviderCliGrantRequestV1,
   validateProviderCliInferenceRequestV1,
   validateProviderCliCancellationOutcomeV1,
@@ -67,7 +70,7 @@ interface HandlerRegistrationOptions {
   projectPath?: string
   credentials?: AgentCredentials
   cliRegistry?: Pick<CliAdapterRegistry, 'get' | 'status'>
-  cliGrantValidator?: (grant: string, context: { providerId: CliProviderIdV1; requestId: string }, signal?: AbortSignal) => Promise<boolean>
+  cliGrantValidator?: (grant: string, context: { providerId: CliProviderIdV1; requestId: string; sessionBinding: string; requestHash: string }, signal?: AbortSignal) => Promise<number | null>
 }
 
 interface AiSocketState {
@@ -158,8 +161,8 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
   const activeCliRequests = new Set<ActiveCliRequest>()
   const cliGrantValidator = _options.cliGrantValidator
     ?? (_options.credentials
-      ? (grant: string, context: { providerId: CliProviderIdV1; requestId: string }, signal?: AbortSignal) => validateProviderCliGrant(_options.credentials!, grant, context, signal)
-      : async () => false)
+      ? (grant: string, context: { providerId: CliProviderIdV1; requestId: string; sessionBinding: string; requestHash: string }, signal?: AbortSignal) => validateProviderCliGrant(_options.credentials!, grant, context, signal)
+      : async () => null)
   const configuredAiClient = {
     chat: (messages: AgentAiMessage[], unsafeConfig: Record<string, unknown>) => {
       const runtime = resolveProviderRuntime(undefined)
@@ -215,6 +218,7 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     const message = error instanceof Error ? error.message : ''
     if (/^CLI inference failed \(exit /u.test(message)) return 'adapter_error'
     if (/cancelled/iu.test(message)) return 'cancelled'
+    if (/grant.*expired|grant was revoked|authorization expired/iu.test(message)) return 'product_not_authorized'
     if (/timed out/iu.test(message)) return 'timeout'
     if (/output limit|busy/iu.test(message)) return 'busy'
     if (/unavailable|untrusted|not installed/iu.test(message)) return 'cli_not_installed'
@@ -242,7 +246,7 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     try {
       const bridgeEnabled = cliFeatureEnabled(ws)
       const statuses = bridgeEnabled ? await discoverCliStatuses() : await cliRegistry.status()
-      const providerIds = request.capabilityRevision === 2
+      const providerIds = request.capabilityRevision === 2 || request.capabilityRevision === 3
         ? CLI_PROVIDER_IDS_V1
         : CLI_PROVIDER_IDS_V1.filter((providerId) => providerId !== 'agy')
       const capabilities = await Promise.all(providerIds.map(async (providerId) => {
@@ -256,7 +260,7 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
           enabled,
           modes: enabled ? ['read_only' as const] : [],
         }
-        if (request.capabilityRevision !== 2) return capability
+        if (request.capabilityRevision !== 2 && request.capabilityRevision !== 3) return capability
         const modelIds = providerId === 'agy' && isCliProviderExecutionSupported(providerId) && cliFeatureEnabled(ws) && isQaCliProviderGranted(providerId)
           && status?.installed && status.version.supported && status.authentication === 'authenticated'
           ? await cliRegistry.get(providerId)?.listModels()
@@ -266,17 +270,18 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
           locallyGranted: isQaCliProviderGranted(providerId),
           loginAvailable: Boolean(cliFeatureEnabled(ws) && status?.installed && status.version.supported),
           modelSelectionAvailable: providerId !== 'agy' || Boolean(modelIds?.length),
-          inferenceAvailable: Boolean(enabled && isCliProviderExecutionSupported(providerId) && status?.installed && status.version.supported && status.authentication === 'authenticated'),
+          inferenceAvailable: Boolean(request.capabilityRevision === 3 && enabled && isCliProviderExecutionSupported(providerId) && status?.installed && status.version.supported && status.authentication === 'authenticated'),
           streamingAvailable: false,
           structuredOutputAvailable: false,
           cancellationAvailable: true,
           authenticationCheckAvailable: true,
-          sandboxModeSupported: providerId !== 'agy',
+          sandboxModeSupported: providerId === 'codex' && isCliProviderExecutionSupported(providerId),
           authorizationGrantRequired: true,
           ...(modelIds?.length ? { modelIds } : {}),
         }
       }))
-      return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, capabilities })
+      const sessionBinding = request.capabilityRevision === 3 ? getBridgeConnectionContext(ws)?.sessionFamilyId : undefined
+      return validateProviderCliCapabilitiesOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, capabilities, ...(sessionBinding ? { sessionBinding } : {}) })
     } catch {
       // Discovery details can contain local process or filesystem diagnostics.
       // The browser receives only the stable, validated bridge failure shape.
@@ -339,11 +344,17 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     const abortOnClose = () => controller.abort()
     ws.once('close', abortOnClose)
     try {
-      const grantValid = Boolean(request.authorizationGrant)
-        && await cliGrantValidator(request.authorizationGrant!, { providerId: request.providerId, requestId: request.requestId }, controller.signal)
+      const authorizationDeadlineMs = request.authorizationGrant
+        ? await cliGrantValidator(request.authorizationGrant, {
+          providerId: request.providerId,
+          requestId: request.requestId,
+          sessionBinding: getBridgeConnectionContext(ws)!.sessionFamilyId,
+          requestHash: createHash('sha256').update(providerCliRequestBindingInputV1(request)).digest('hex'),
+        }, controller.signal)
+        : null
       if (controller.signal.aborted) return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'cancelled', requestId: request.requestId })
-      if (!grantValid) return cliFailure(request.requestId, 'product_not_authorized', false)
-      const result = await inferAuthorizedCli(adapter, { requestId: internalRequestId, prompt: request.prompt, ...(request.modelId ? { modelId: request.modelId } : {}), signal: controller.signal })
+      if (!authorizationDeadlineMs || authorizationDeadlineMs <= performance.now()) return cliFailure(request.requestId, 'product_not_authorized', false)
+      const result = await inferAuthorizedCli(adapter, { requestId: internalRequestId, prompt: request.prompt, ...(request.modelId ? { modelId: request.modelId } : {}), authorizationDeadlineMs, signal: controller.signal })
       if (controller.signal.aborted) return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'cancelled', requestId: request.requestId })
       return validateProviderCliInferenceOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, providerId: request.providerId, outputText: result.outputText, inputTokens: result.inputTokens, outputTokens: result.outputTokens })
     } catch (error) {

@@ -70,10 +70,12 @@ describe('provider CLI contracts v1', () => {
       .toThrow(ProviderCliContractValidationError)
   })
 
-  it('negotiates revision 2 capabilities and validates explicit provider features', () => {
+  it('negotiates revisions 2 and 3 while validating explicit provider features', () => {
     expect(validateProviderCliCapabilitiesRequestV1({ schemaVersion: 1, requestId: 'cap-v2', capabilityRevision: 2 }))
       .toEqual({ schemaVersion: 1, requestId: 'cap-v2', capabilityRevision: 2 })
-    expect(() => validateProviderCliCapabilitiesRequestV1({ schemaVersion: 1, requestId: 'cap-v2', capabilityRevision: 3 }))
+    expect(validateProviderCliCapabilitiesRequestV1({ schemaVersion: 1, requestId: 'cap-v3', capabilityRevision: 3 }))
+      .toEqual({ schemaVersion: 1, requestId: 'cap-v3', capabilityRevision: 3 })
+    expect(() => validateProviderCliCapabilitiesRequestV1({ schemaVersion: 1, requestId: 'cap-v4', capabilityRevision: 4 }))
       .toThrow(ProviderCliContractValidationError)
     expect(validateProviderCliCapabilitiesOutcomeV1({
       schemaVersion: 1, status: 'completed', requestId: 'cap-v2', capabilities: [{
