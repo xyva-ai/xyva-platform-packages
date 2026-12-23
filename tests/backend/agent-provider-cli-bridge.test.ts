@@ -17,8 +17,8 @@ vi.mock('../../packages/agent/src/license.js', () => ({
 import { registerAllHandlers } from '../../packages/agent/src/bridge/register-handlers.js'
 import { handleWsMessage, resetHandlers, setBridgeConnectionContext } from '../../packages/agent/src/bridge/ws-handler.js'
 import { setQaCliProviderGrant } from '../../packages/agent/src/config.js'
-import { inferAuthorizedCli, isCliProviderExecutionSupported } from '../../packages/agent/src/providers/cli-adapters.js'
-import type { CliProviderAdapter } from '../../packages/agent/src/providers/cli-types.js'
+import { createCliAdapters, inferAuthorizedCli, isCliProviderExecutionSupported } from '../../packages/agent/src/providers/cli-adapters.js'
+import type { CliCommandResolver, CliProcessRunner, CliProviderAdapter } from '../../packages/agent/src/providers/cli-types.js'
 
 class FakeWebSocket extends EventEmitter {
   readonly OPEN = 1
@@ -188,6 +188,31 @@ describe('provider CLI bridge v1', () => {
     process.env.XYVA_AGENT_STATE_DIR = path.join(parent, 'state')
     const adapter = fakeRegistry({}).get('codex')!
     await expect(inferAuthorizedCli(adapter, { requestId: 'direct-no-grant', prompt: 'synthetic' })).rejects.toThrow('not locally granted')
+  })
+
+  it('rechecks local consent immediately before starting an authorized CLI process', async () => {
+    grantCli()
+    let resolverCalls = 0
+    const resolver: CliCommandResolver = {
+      async resolve(command) {
+        resolverCalls += 1
+        if (resolverCalls === 2) setQaCliProviderGrant('codex', false)
+        return { command, executablePath: command, installationKind: 'npm-global', trusted: true, detail: 'synthetic' }
+      },
+    }
+    let inferenceStarted = false
+    const runner: CliProcessRunner = {
+      async run(input) {
+        if (input.args.length === 1 && input.args[0] === '--version') return { exitCode: 0, stdout: 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
+        if (input.args.includes('login') && input.args.includes('status')) return { exitCode: 0, stdout: 'logged in', stderr: '', timedOut: false, cancelled: false }
+        inferenceStarted = true
+        return { exitCode: 0, stdout: '{"type":"item.completed","item":{"type":"agent_message","text":"unexpected"}}', stderr: '', timedOut: false, cancelled: false }
+      },
+    }
+    const adapter = createCliAdapters(runner, { resolver, profileHome: (providerId) => path.join(os.tmpdir(), `xyva-revoke-race-${providerId}`) }).get('codex')!
+    await expect(inferAuthorizedCli(adapter, { requestId: 'revoke-race', prompt: 'synthetic' })).rejects.toThrow('grant was revoked')
+    expect(resolverCalls).toBe(2)
+    expect(inferenceStarted).toBe(false)
   })
 
   it('fails closed without credentials or an injected grant validator, even in test mode', async () => {

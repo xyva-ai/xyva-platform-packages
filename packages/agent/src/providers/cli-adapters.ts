@@ -281,6 +281,9 @@ export class GenericCliAdapter implements CliProviderAdapter {
       // The authorized local CLI user owns native authentication. Keep the
       // session in that user's profile; never copy credentials into QA Studio.
       const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
+      if ((request as InternalCliInferenceRequest)[AUTHORIZED_REQUEST] === true && !isQaCliProviderGranted(this.providerId)) {
+        throw new Error('CLI provider grant was revoked before inference process start')
+      }
       const result = await this.runner.run({
         command: resolved.executablePath,
         args: invocation,
