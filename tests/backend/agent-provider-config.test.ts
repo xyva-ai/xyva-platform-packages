@@ -69,7 +69,32 @@ describe('agent provider configuration', () => {
       return 'spawned'
     })).toBe('spawned')
     expect(started).toBe(true)
-    expect(isQaCliProviderGranted('codex')).toBe(true)
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+  })
+
+  it('persists denial and blocks immediate regrant when revocation meets a busy config lock', () => {
+    const directory = useIsolatedState()
+    ensurePrivateDirectory(directory)
+    setQaCliProviderGrant('codex', true)
+    const lockPath = path.join(directory, 'config.json.lock')
+    fs.writeFileSync(lockPath, '')
+
+    expect(() => setQaCliProviderGrant('codex', false, 90_000)).toThrow(/busy/u)
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+    fs.rmSync(lockPath)
+    expect(() => setQaCliProviderGrant('codex', true)).toThrow(/cooldown/u)
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+  })
+
+  it('fails closed without exposing local filesystem errors when grant state cannot be read', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'xyva-provider-config-unreadable-'))
+    stateDirectories.push(parent)
+    const statePath = path.join(parent, 'state')
+    fs.writeFileSync(statePath, 'not a directory')
+    process.env.XYVA_AGENT_STATE_DIR = statePath
+
+    expect(() => isQaCliProviderGranted('codex')).not.toThrow()
+    expect(isQaCliProviderGranted('codex')).toBe(false)
   })
 
   it('does not let a stale general config write restore a revoked CLI grant', () => {

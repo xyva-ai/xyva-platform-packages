@@ -60,6 +60,9 @@ function adapters(runner: CliProcessRunner, processes = new CliProcessManager())
 }
 
 function readyDiscoveryResult(input: Parameters<CliProcessRunner['run']>[0]) {
+  if (input.args.join(' ') === 'mcp list --json') {
+    return { exitCode: 0, stdout: '[]', stderr: '', timedOut: false, cancelled: false }
+  }
   if (input.args.length === 1 && input.args[0] === '--version') {
     return { exitCode: 0, stdout: input.command === 'claude' ? 'claude 2.1.259' : input.command === 'agy' ? '1.6.1' : 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
   }
@@ -309,7 +312,7 @@ describe('Codex CLI pilot execution policy', () => {
     await expect(adapter.infer({ prompt: 'hello' })).rejects.toThrow('disabled pending compliance approval')
   })
 
-  it('uses fixed Codex arguments, stdin prompt, deny-root permission profile and disabled tools/network', async () => {
+  it('uses fixed Codex arguments, stdin prompt, deny-root profile and disabled hooks, plugins, tools and network', async () => {
     process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
     let observed: Parameters<CliProcessRunner['run']>[0] | undefined
     process.env.XYVA_AGENT_ENABLE_PROVIDER_CLI_TEST_MODE = '1'
@@ -325,11 +328,31 @@ describe('Codex CLI pilot execution policy', () => {
     })).get('codex')!
     await expect(adapter.infer({ requestId: 'safe-request', prompt: '$(do-not-execute) --dangerously-bypass-approvals-and-sandbox' })).resolves.toEqual({ outputText: 'OK', inputTokens: 2, outputTokens: 1 })
     expect(observed).toBeDefined()
-    expect(observed!.args).toEqual(['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json', '-c', 'cli_auth_credentials_store=file', '-c', 'default_permissions="xyva_cli"', '-c', 'permissions.xyva_cli.extends=":read-only"', '-c', 'permissions.xyva_cli.filesystem.:root="deny"', '-c', 'permissions.xyva_cli.filesystem.:minimal="read"', '-c', 'permissions.xyva_cli.network.enabled=false', '-c', 'web_search="disabled"', '-c', 'agents.enabled=false', '-C', observed!.cwd, '-'])
+    expect(observed!.args).toEqual(['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--disable', 'hooks', '--disable', 'plugins', '--ignore-rules', '--skip-git-repo-check', '--json', '-c', 'cli_auth_credentials_store=file', '-c', 'default_permissions="xyva_cli"', '-c', 'permissions.xyva_cli.extends=":read-only"', '-c', 'permissions.xyva_cli.filesystem.:root="deny"', '-c', 'permissions.xyva_cli.filesystem.:minimal="read"', '-c', 'permissions.xyva_cli.network.enabled=false', '-c', 'web_search="disabled"', '-c', 'agents.enabled=false', '-C', observed!.cwd, '-'])
     expect(observed!.stdin).toBe('$(do-not-execute) --dangerously-bypass-approvals-and-sandbox')
     expect(observed!.env).not.toHaveProperty('OPENAI_API_KEY')
     expect(observed!.env.CODEX_HOME).toBe(path.join(os.tmpdir(), 'xyva-cli-test-profile-codex'))
     expect(observed!.env.HOME).toBe(observed!.env.CODEX_HOME)
+  })
+
+  it('blocks Codex inference when its effective MCP registry is non-empty', async () => {
+    process.env.XYVA_AGENT_ENABLE_CODEX_CLI_TEST_MODE = '1'
+    let mcpListCalls = 0
+    let inferenceStarted = false
+    const adapter = adapters(fakeRunner(async (input) => {
+      if (input.args.join(' ') === 'mcp list --json') {
+        mcpListCalls += 1
+        return { exitCode: 0, stdout: '[{"name":"synthetic-unapproved-server"}]', stderr: '', timedOut: false, cancelled: false }
+      }
+      const discovery = readyDiscoveryResult(input)
+      if (discovery) return discovery
+      inferenceStarted = true
+      return { exitCode: 0, stdout: '{"type":"item.completed","item":{"type":"agent_message","text":"unexpected"}}', stderr: '', timedOut: false, cancelled: false }
+    })).get('codex')!
+
+    await expect(adapter.infer({ requestId: 'mcp-configured', prompt: 'synthetic' })).rejects.toThrow('Codex MCP isolation could not be verified')
+    expect(mcpListCalls).toBe(1)
+    expect(inferenceStarted).toBe(false)
   })
 
   it('propagates cancellation to the process runner and normalizes the error', async () => {

@@ -283,6 +283,27 @@ export class GenericCliAdapter implements CliProviderAdapter {
       // The authorized local CLI user owns native authentication. Keep the
       // session in that user's profile; never copy credentials into QA Studio.
       const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
+      if (this.definition.execution === 'codex') {
+        // Codex can load MCP entries from managed and system configuration
+        // even when its user config is ignored. Inspect the effective registry
+        // immediately before inference and block on any entry or uncertainty.
+        const mcpResult = await this.runner.run({
+          command: resolved.executablePath,
+          args: ['mcp', 'list', '--json'],
+          cwd: taskDirectory,
+          env: executionEnvironment,
+          signal: lease.signal,
+          timeoutMs: DISCOVERY_TIMEOUT_MS,
+          maxOutputBytes: 16_384,
+        })
+        if (mcpResult.timedOut || mcpResult.cancelled || mcpResult.outputLimitExceeded || mcpResult.exitCode !== 0) {
+          throw new Error('Codex MCP isolation could not be verified')
+        }
+        try {
+          const configuredServers: unknown = JSON.parse(mcpResult.stdout)
+          if (!Array.isArray(configuredServers) || configuredServers.length > 0) throw new Error('configured MCP servers')
+        } catch { throw new Error('Codex MCP isolation could not be verified') }
+      }
       const start = () => this.runner.run({
         command: resolved.executablePath!, args: invocation,
         cwd: taskDirectory!, env: executionEnvironment, stdin: this.executionInput(request.prompt), signal: lease.signal, timeoutMs: INFERENCE_TIMEOUT_MS, maxStdoutBytes: MAX_OUTPUT_BYTES, maxStderrBytes: MAX_OUTPUT_BYTES,
@@ -353,7 +374,7 @@ export class GenericCliAdapter implements CliProviderAdapter {
 
   private executionInvocation(taskDirectory: string, modelId?: string): readonly string[] {
     if (this.definition.execution === 'codex') {
-      return ['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
+      return ['--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--disable', 'hooks', '--disable', 'plugins', '--ignore-rules', '--skip-git-repo-check', '--json',
         '-c', 'cli_auth_credentials_store=file',
         '-c', 'default_permissions="xyva_cli"',
         '-c', 'permissions.xyva_cli.extends=":read-only"',

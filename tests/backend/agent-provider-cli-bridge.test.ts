@@ -220,6 +220,7 @@ describe('provider CLI bridge v1', () => {
       async run(input) {
         if (input.args.length === 1 && input.args[0] === '--version') return { exitCode: 0, stdout: 'codex-cli 0.162.1', stderr: '', timedOut: false, cancelled: false }
         if (input.args.includes('login') && input.args.includes('status')) return { exitCode: 0, stdout: 'logged in', stderr: '', timedOut: false, cancelled: false }
+        if (input.args.join(' ') === 'mcp list --json') return { exitCode: 0, stdout: '[]', stderr: '', timedOut: false, cancelled: false }
         inferenceStarted = true
         return { exitCode: 0, stdout: '{"type":"item.completed","item":{"type":"agent_message","text":"unexpected"}}', stderr: '', timedOut: false, cancelled: false }
       },
@@ -242,6 +243,7 @@ describe('provider CLI bridge v1', () => {
           await new Promise((resolve) => setTimeout(resolve, 300))
           return { exitCode: 0, stdout: 'logged in', stderr: '', timedOut: false, cancelled: false }
         }
+        if (input.args.join(' ') === 'mcp list --json') return { exitCode: 0, stdout: '[]', stderr: '', timedOut: false, cancelled: false }
         inferenceStarted = true
         return { exitCode: 0, stdout: '', stderr: '', timedOut: false, cancelled: false }
       },

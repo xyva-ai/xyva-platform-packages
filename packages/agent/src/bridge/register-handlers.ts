@@ -306,22 +306,36 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
       return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'started', requestId: request.requestId, providerId: request.providerId })
     } catch { return validateProviderCliLoginOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'process_start_failed', retryable: true }) }
   })
-  registerStreamingHandler('providerCliSetGrantV1', (ws, requestValue) => {
+  registerStreamingHandler('providerCliSetGrantV1', async (ws, requestValue) => {
     let request: ReturnType<typeof validateProviderCliGrantRequestV1>
     try { request = validateProviderCliGrantRequestV1(requestValue) } catch { return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: bridgeRequestId(requestValue), code: 'invalid_request', retryable: false }) }
     if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
     // Local consent is granted on the Agent machine through its CLI. The
     // connected dashboard can revoke consent but cannot create it remotely.
     if (request.enabled) return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false })
+    const adapter = cliRegistry.get(request.providerId) as CliProviderAdapter | undefined
+    // Cancel first. Revocation remains fail-closed if the config lock is
+    // temporarily busy because setQaCliProviderGrant writes a deny marker
+    // before acquiring that lock.
+    for (const active of activeCliRequests) if (active.providerId === request.providerId) {
+      active.controller.abort()
+      try { adapter?.cancel(active.internalRequestId) } catch { /* abort signal and deny marker remain authoritative */ }
+    }
+    try { adapter?.cancelProvider?.() } catch { /* persisted denial remains authoritative */ }
     try {
-      setQaCliProviderGrant(request.providerId, request.enabled)
-      if (!request.enabled) {
-        ;(cliRegistry.get(request.providerId) as CliProviderAdapter | undefined)?.cancelProvider?.()
-        for (const active of activeCliRequests) if (active.providerId === request.providerId) {
-          active.controller.abort()
-          ;(cliRegistry.get(active.providerId) as CliProviderAdapter | undefined)?.cancel(active.internalRequestId)
+      let persisted = false
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        try {
+          setQaCliProviderGrant(request.providerId, false, 90_000)
+          persisted = true
+          break
+        } catch (error) {
+          const busy = error instanceof Error && error.message === 'Agent configuration is busy; retry the update.'
+          if (!busy || attempt === 7) throw error
+          await new Promise((resolve) => setTimeout(resolve, 25))
         }
       }
+      if (!persisted) throw new Error('Agent configuration is busy; retry the update.')
       return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'completed', requestId: request.requestId, providerId: request.providerId, enabled: request.enabled })
     } catch { return validateProviderCliGrantOutcomeV1({ schemaVersion: 1, status: 'failed', requestId: request.requestId, code: 'product_not_authorized', retryable: false }) }
   })
@@ -331,7 +345,9 @@ export function registerAllHandlers(_options: HandlerRegistrationOptions = {}): 
     if (getBridgeConnectionContext(ws)?.capability !== 'qa-studio.full-bridge') return cliFailure(request.requestId, 'product_not_authorized', false)
     if (!cliFeatureEnabled(ws)) return cliFailure(request.requestId, 'feature_disabled', false)
     if (!isCliProviderExecutionSupported(request.providerId)) return cliFailure(request.requestId, 'feature_disabled', false)
-    if (!isQaCliProviderGranted(request.providerId)) return cliFailure(request.requestId, 'product_not_authorized', false)
+    try {
+      if (!isQaCliProviderGranted(request.providerId)) return cliFailure(request.requestId, 'product_not_authorized', false)
+    } catch { return cliFailure(request.requestId, 'product_not_authorized', false) }
     const adapter = cliRegistry.get(request.providerId) as CliProviderAdapter | undefined
     if (!adapter) return cliFailure(request.requestId, 'unsupported_provider', false)
     const state = getCliSocketState(ws)

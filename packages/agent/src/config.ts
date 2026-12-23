@@ -80,6 +80,7 @@ function configSecretContext(field: string) {
 }
 
 const CLOUD_PROVIDERS = new Set<ProviderIdV1>(['openai', 'claude', 'openrouter'])
+const blockedQaCliProviderGrants = new Set<CliProviderIdV1>()
 const PROVIDER_ALIASES: Record<string, ProviderIdV1> = {
   openai: 'openai', anthropic: 'claude', claude: 'claude', openrouter: 'openrouter', ollama: 'ollama', lmstudio: 'lmstudio',
 }
@@ -382,16 +383,60 @@ export function isProviderGrantedToFlow(providerId: ProviderIdV1): boolean {
 
 /** Local, non-secret consent for the separate QA Studio CLI bridge. */
 export function isQaCliProviderGranted(providerId: unknown): boolean {
-  if (fs.existsSync(`${getConfigPath()}.lock`)) return false
-  return typeof providerId === 'string'
-    && CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1)
-    && loadConfig().qaCliProviderGrants.includes(providerId as CliProviderIdV1)
+  if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1)) return false
+  const typedProviderId = providerId as CliProviderIdV1
+  try {
+    if (getQaCliRevocationMarkerPaths(typedProviderId).length > 0 || fs.existsSync(`${getConfigPath()}.lock`)) {
+      blockedQaCliProviderGrants.add(typedProviderId)
+      return false
+    }
+    blockedQaCliProviderGrants.delete(typedProviderId)
+    const granted = loadConfig().qaCliProviderGrants.includes(typedProviderId)
+    return granted && getQaCliRevocationMarkerPaths(typedProviderId).length === 0
+  } catch {
+    blockedQaCliProviderGrants.add(typedProviderId)
+    return false
+  }
+}
+
+function getQaCliRevocationMarkerPath(providerId: CliProviderIdV1): string {
+  return `${getConfigPath()}.qa-cli-revoked-${providerId}`
+}
+
+function getQaCliRevocationMarkerPaths(providerId: CliProviderIdV1): string[] {
+  const configPath = getConfigPath()
+  const directory = path.dirname(configPath)
+  const prefix = `${path.basename(configPath)}.qa-cli-revoked-${providerId}`
+  try {
+    return fs.readdirSync(directory)
+      .filter((name) => name === prefix || name.startsWith(`${prefix}-`))
+      .map((name) => path.join(directory, name))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+function persistQaCliRevocationMarker(providerId: CliProviderIdV1, cooldownMs: number): void {
+  blockedQaCliProviderGrants.add(providerId)
+  const markerPath = `${getQaCliRevocationMarkerPath(providerId)}-${crypto.randomUUID()}`
+  const temporaryPath = path.join(path.dirname(markerPath), `.${path.basename(markerPath)}.tmp`)
+  ensurePrivateDirectory(path.dirname(markerPath))
+  try {
+    const blockedUntil = cooldownMs > 0 ? Date.now() + cooldownMs : 0
+    fs.writeFileSync(temporaryPath, blockedUntil > 0 ? `revoked ${blockedUntil}\n` : 'revoked\n', { flag: 'wx', mode: 0o600 })
+    fs.renameSync(temporaryPath, markerPath)
+  } catch (error) {
+    try { fs.rmSync(temporaryPath, { force: true }) } catch { /* the deny cache remains authoritative */ }
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
 }
 
 /** Linearize the final grant/deadline check with starting the provider process. */
 export function withQaCliProviderGrantAtProcessStart<T>(providerId: CliProviderIdV1, deadlineMs: number, start: () => T): T {
   return withConfigWriteLock(() => {
-    if (!loadConfigForMutation().qaCliProviderGrants.includes(providerId)
+    if (blockedQaCliProviderGrants.has(providerId) || getQaCliRevocationMarkerPaths(providerId).length > 0
+      || !loadConfigForMutation().qaCliProviderGrants.includes(providerId)
       || !Number.isFinite(deadlineMs) || deadlineMs <= performance.now()) {
       throw new Error('CLI provider grant was revoked or expired before inference process start')
     }
@@ -399,17 +444,32 @@ export function withQaCliProviderGrantAtProcessStart<T>(providerId: CliProviderI
   })
 }
 
-export function setQaCliProviderGrant(providerId: unknown, granted: unknown): boolean {
-  if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1) || typeof granted !== 'boolean') throw new Error('Invalid CLI provider grant')
-  return withConfigWriteLock(() => {
+export function setQaCliProviderGrant(providerId: unknown, granted: unknown, cooldownMs = 0): boolean {
+  if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1) || typeof granted !== 'boolean'
+    || !Number.isInteger(cooldownMs) || cooldownMs < 0 || cooldownMs > 90_000) throw new Error('Invalid CLI provider grant')
+  const typedProviderId = providerId as CliProviderIdV1
+  if (!granted) persistQaCliRevocationMarker(typedProviderId, cooldownMs)
+  const markersToClear = granted ? getQaCliRevocationMarkerPaths(typedProviderId) : []
+  const result = withConfigWriteLock(() => {
+    const activeMarkers = granted ? getQaCliRevocationMarkerPaths(typedProviderId) : []
+    if (granted && activeMarkers.some((markerPath) => {
+      try {
+        const content = fs.readFileSync(markerPath, 'utf8')
+        const expiry = /^revoked (\d+)\s*$/u.exec(content)?.[1]
+        return expiry !== undefined && Number(expiry) > Date.now()
+      } catch { return true }
+    })) throw new Error('CLI provider grant cooldown is still active.')
     const current = loadConfigForMutation()
     const grants = new Set(current.qaCliProviderGrants)
-    if (granted) grants.add(providerId as CliProviderIdV1)
-    else grants.delete(providerId as CliProviderIdV1)
+    if (granted) grants.add(typedProviderId)
+    else grants.delete(typedProviderId)
     const merged = { ...current, qaCliProviderGrants: CLI_PROVIDER_IDS_V1.filter((candidate) => grants.has(candidate)) }
     writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig(merged), null, 2))
+    for (const markerPath of markersToClear) fs.rmSync(markerPath, { force: true })
     return granted
   })
+  if (granted && getQaCliRevocationMarkerPaths(typedProviderId).length === 0) blockedQaCliProviderGrants.delete(typedProviderId)
+  return result
 }
 
 export function setFlowProviderGrant(providerIdValue: unknown, grantedValue: unknown): AgentProviderConfigurationStatusWithFlowGrant {
