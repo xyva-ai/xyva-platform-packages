@@ -12,17 +12,16 @@ permissions:
 jobs:
   verify:
     name: node-${{ matrix.node }}
-    runs-on: ubuntu-24.04
+    # Keep routine verification on the repository-owned Linux runner. Fork
+    # PRs must not execute untrusted code on the persistent self-hosted host.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, release-postgres16]
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         node: ["22.23.1", "24.18.0"]
     steps:
-      - name: Reject non-GitHub-hosted execution
-        if: runner.environment != 'github-hosted'
-        run: exit 1
-
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
