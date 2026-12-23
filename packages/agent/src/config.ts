@@ -81,6 +81,9 @@ function configSecretContext(field: string) {
 
 const CLOUD_PROVIDERS = new Set<ProviderIdV1>(['openai', 'claude', 'openrouter'])
 const blockedQaCliProviderGrants = new Set<CliProviderIdV1>()
+// A failed marker write cannot be reconciled from disk. Keep the process
+// denied until an explicit, successful local grant write repairs the state.
+const failedQaCliRevocations = new Set<CliProviderIdV1>()
 const PROVIDER_ALIASES: Record<string, ProviderIdV1> = {
   openai: 'openai', anthropic: 'claude', claude: 'claude', openrouter: 'openrouter', ollama: 'ollama', lmstudio: 'lmstudio',
 }
@@ -385,6 +388,7 @@ export function isProviderGrantedToFlow(providerId: ProviderIdV1): boolean {
 export function isQaCliProviderGranted(providerId: unknown): boolean {
   if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1)) return false
   const typedProviderId = providerId as CliProviderIdV1
+  if (failedQaCliRevocations.has(typedProviderId)) return false
   try {
     if (getQaCliRevocationMarkerPaths(typedProviderId).length > 0 || fs.existsSync(`${getConfigPath()}.lock`)) {
       blockedQaCliProviderGrants.add(typedProviderId)
@@ -428,6 +432,7 @@ function persistQaCliRevocationMarker(providerId: CliProviderIdV1, cooldownMs: n
     fs.renameSync(temporaryPath, markerPath)
   } catch (error) {
     try { fs.rmSync(temporaryPath, { force: true }) } catch { /* the deny cache remains authoritative */ }
+    failedQaCliRevocations.add(providerId)
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
   }
 }
@@ -448,7 +453,22 @@ export function setQaCliProviderGrant(providerId: unknown, granted: unknown, coo
   if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1) || typeof granted !== 'boolean'
     || !Number.isInteger(cooldownMs) || cooldownMs < 0 || cooldownMs > 90_000) throw new Error('Invalid CLI provider grant')
   const typedProviderId = providerId as CliProviderIdV1
-  if (!granted) persistQaCliRevocationMarker(typedProviderId, cooldownMs)
+  if (!granted) {
+    try { persistQaCliRevocationMarker(typedProviderId, cooldownMs) }
+    catch (error) {
+      // If the marker cannot be made durable, still remove the durable grant
+      // when the config store is writable. The process latch remains the last
+      // fail-closed fallback if both persistence paths fail.
+      try {
+        withConfigWriteLock(() => {
+          const current = loadConfigForMutation()
+          const grants = current.qaCliProviderGrants.filter((candidate) => candidate !== typedProviderId)
+          writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig({ ...current, qaCliProviderGrants: grants }), null, 2))
+        })
+      } catch { /* the process-local denial remains authoritative */ }
+      throw error
+    }
+  }
   const markersToClear = granted ? getQaCliRevocationMarkerPaths(typedProviderId) : []
   const result = withConfigWriteLock(() => {
     const activeMarkers = granted ? getQaCliRevocationMarkerPaths(typedProviderId) : []
@@ -468,7 +488,10 @@ export function setQaCliProviderGrant(providerId: unknown, granted: unknown, coo
     for (const markerPath of markersToClear) fs.rmSync(markerPath, { force: true })
     return granted
   })
-  if (granted && getQaCliRevocationMarkerPaths(typedProviderId).length === 0) blockedQaCliProviderGrants.delete(typedProviderId)
+  if (granted && getQaCliRevocationMarkerPaths(typedProviderId).length === 0) {
+    blockedQaCliProviderGrants.delete(typedProviderId)
+    failedQaCliRevocations.delete(typedProviderId)
+  }
   return result
 }
 

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   deleteProviderConfiguration,
@@ -84,6 +84,26 @@ describe('agent provider configuration', () => {
     fs.rmSync(lockPath)
     expect(() => setQaCliProviderGrant('codex', true)).toThrow(/cooldown/u)
     expect(isQaCliProviderGranted('codex')).toBe(false)
+  })
+
+  it('keeps a failed durable revocation denied until an explicit successful local grant', () => {
+    const directory = useIsolatedState()
+    setQaCliProviderGrant('codex', true)
+    const realRenameSync = fs.renameSync
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      if (String(destination).includes('config.json.qa-cli-revoked-codex')) throw new Error('injected marker rename failure')
+      return realRenameSync(source, destination)
+    })
+
+    expect(() => setQaCliProviderGrant('codex', false)).toThrow(/injected marker rename failure/u)
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+    expect(loadConfig().qaCliProviderGrants).toEqual([])
+    expect(() => withQaCliProviderGrantAtProcessStart('codex', performance.now() + 1_000, () => 'spawned')).toThrow(/revoked/iu)
+
+    vi.restoreAllMocks()
+    expect(() => setQaCliProviderGrant('codex', true)).not.toThrow()
+    expect(isQaCliProviderGranted('codex')).toBe(true)
+    expect(fs.readdirSync(directory).some((name) => name.startsWith('config.json.qa-cli-revoked-codex'))).toBe(false)
   })
 
   it('fails closed without exposing local filesystem errors when grant state cannot be read', () => {
