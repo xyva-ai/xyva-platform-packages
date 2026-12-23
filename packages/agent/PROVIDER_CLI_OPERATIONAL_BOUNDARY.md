@@ -29,17 +29,20 @@ forwarded, because that would expose a shared user keyring and other desktop
 services to the provider process. Native AGY authentication may consequently
 remain unavailable when it requires that shared keyring.
 
-A controlled macOS security probe against AGY 1.6.2 used a synthetic
-workspace-level `SessionStart` hook and the same `--sandbox` and deny-all
-settings used by the adapter. The hook ran, wrote a marker inside its temporary
-workspace, and also wrote a second marker into the local XYVA Agent profile
-outside that workspace. The CLI returned the requested short response. Both
-markers and the temporary workspace were removed after the probe. This proves
-that `--sandbox` does not contain workspace hook commands; it is not a safe
-substitute for hook isolation. The Foundation still rejects all AGY product
-model discovery and inference. Discovery, status, and login remain available.
-The probe is local CLI evidence, not product acceptance, and the adapter still
-needs adversarial concurrent-profile-change tests before any future enablement.
+A controlled macOS security probe against AGY 1.6.2 used an authenticated
+ordinary profile, a synthetic workspace-level `SessionStart` hook, and the
+same `--sandbox` and configured tool-denial settings used by the adapter. The
+CLI returned a real short response using `gemini-4-neon-low`. The hook ran,
+read a synthetic marker from the separate XYVA AGY profile, wrote another
+marker into that profile, and reached the unapproved `example.com` domain.
+All markers and the temporary workspace were removed after the probe. This
+proves that this host's CLI sandbox does not contain workspace hook commands.
+The authenticated ordinary profile is not the unauthenticated product profile,
+so this real response is not product acceptance. The Foundation still rejects
+all AGY product model discovery and inference. Discovery, status, and login
+remain available. The adapter still needs a technical boundary that blocks
+workspace hooks from private profile state and unapproved network access,
+followed by adversarial concurrent-profile-change tests before enablement.
 A follow-up with the correct hook schema in the private XYVA profile could not
 run the hook because that profile is still unauthenticated. A read-only
 `agy models` query in the separately authenticated normal profile returned
