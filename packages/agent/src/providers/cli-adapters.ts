@@ -273,16 +273,17 @@ export class GenericCliAdapter implements CliProviderAdapter {
       if (readiness.authentication !== 'authenticated') throw new Error('CLI is not authenticated')
       const resolved = await this.resolver.resolve(this.definition.command)
       if (!resolved.trusted || !resolved.executablePath) throw new Error('CLI executable is unavailable or untrusted')
+      // Inspect the exact private profile passed to the CLI. Checking the
+      // user's ordinary HOME here would miss hooks in the isolated profile
+      // and would block on files the child process never loads.
+      const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
       taskDirectory = fs.mkdtempSync(path.join(os.tmpdir(), `xyva-${this.providerId}-task-`))
-      if (this.providerId === 'agy' && !isAgyHookPreflightClear(os.homedir(), taskDirectory)) {
+      if (this.providerId === 'agy' && !isAgyHookPreflightClear(executionEnvironment.HOME, taskDirectory)) {
         throw new Error('AGY inference is disabled because hook preflight found hooks or an unreadable layout')
       }
       const invocation = this.executionInvocation(taskDirectory, request.modelId)
-      // AGY owns OAuth in the signed-in local user's profile. Keep that native
-      // provider context available without copying credentials into XYVA.
-      // The authorized local CLI user owns native authentication. Keep the
-      // session in that user's profile; never copy credentials into QA Studio.
-      const executionEnvironment = providerEnvironment(this.providerId, resolved.executablePath, this.profileHome)
+      // Native provider auth remains local in its XYVA-owned private profile;
+      // no credentials are copied from another profile or sent to QA Studio.
       if (this.definition.execution === 'codex') {
         // Codex can load MCP entries from managed and system configuration
         // even when its user config is ignored. Inspect the effective registry

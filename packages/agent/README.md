@@ -167,6 +167,10 @@ hook sources. A preflight cannot prevent a profile change racing process
 startup. Re-enable inference only after isolated native authentication and
 startup are verified with synthetic hooks and concurrent profile changes.
 Previously observed local responses do not establish this security boundary.
+On 2026-12-24 the Agent-owned AGY profile reported authenticated with AGY 1.6.4,
+and `agy models` listed Neon and Carbon model IDs. The provider reported 0%
+remaining on its Gemini weekly limit, so no inference was attempted. This local
+status does not enable product inference or dashboard model selection.
 
 Claude Code discovery and status do not imply inference entitlement. Anthropic's
 current setup guide says the free Claude.ai plan does not include Claude Code

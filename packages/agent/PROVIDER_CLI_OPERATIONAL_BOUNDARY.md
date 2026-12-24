@@ -37,18 +37,17 @@ read a synthetic marker from the separate XYVA AGY profile, wrote another
 marker into that profile, and reached the unapproved `example.com` domain.
 All markers and the temporary workspace were removed after the probe. This
 proves that this host's CLI sandbox does not contain workspace hook commands.
-The authenticated ordinary profile is not the unauthenticated product profile,
-so this real response is not product acceptance. The Foundation still rejects
-all AGY product model discovery and inference. Discovery, status, and login
-remain available. The adapter still needs a technical boundary that blocks
-workspace hooks from private profile state and unapproved network access,
-followed by adversarial concurrent-profile-change tests before enablement.
-A follow-up with the correct hook schema in the private XYVA profile could not
-run the hook because that profile is still unauthenticated. A read-only
-`agy models` query in the separately authenticated normal profile returned
-23 models, including `gemini-4-neon-high`, `gemini-4-carbon-high`, and
-`gemini-4-carbon-medium`; this does not establish that the isolated profile can
-access those models. QA Studio browser tests remain mocks.
+The authenticated ordinary profile is not by itself product acceptance. On
+2026-12-24, the Agent-owned XYVA profile reported authenticated under AGY 1.6.4,
+and its read-only `agy models` command listed Neon and Carbon IDs including
+`gemini-4-neon-high` and `gemini-4-carbon-high`. The provider reported 0%
+remaining on its Gemini weekly limit, so no inference was attempted. The adapter
+preflight now checks the same private profile passed to the CLI; this corrects
+profile selection but does not close a profile-change race. The Foundation
+continues to reject AGY model discovery and inference until a technical startup
+boundary blocks workspace hooks from private profile state and unapproved
+network access, followed by adversarial concurrent-profile-change tests. QA
+Studio browser tests remain mocks.
 
 Codex inference also remains disabled from customer/product acceptance until
 the new private profile has been authenticated and exercised. A real call
