@@ -57,7 +57,10 @@ export class TrustedCliCommandResolver implements CliCommandResolver {
       catch { return { ...entry, root } }
     }))
     const entries = (this.#env.PATH || '').split(path.delimiter).filter((entry) => entry && path.isAbsolute(entry))
-    const names = this.#platform === 'win32' ? [`${command}.exe`, `${command}.cmd`, command] : [command]
+    // Keep Windows resolution limited to directly executable binaries or JS
+    // entrypoints. npm's .cmd shims require cmd.exe, which would reintroduce a
+    // shell boundary into the otherwise shell-free process runner.
+    const names = this.#platform === 'win32' ? [`${command}.exe`, command] : [command]
     let sawUntrusted = false
     for (const entry of entries) {
       for (const name of names) {

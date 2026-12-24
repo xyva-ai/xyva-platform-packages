@@ -50,15 +50,15 @@ afterEach(() => {
 })
 
 describe('agent provider configuration', () => {
-  it('fails closed while any config writer lock exists and allows a deliberate recovery after it is removed', () => {
+  it('keeps granted providers available during unrelated config writes', () => {
     const directory = useIsolatedState()
     ensurePrivateDirectory(directory)
+    setQaCliProviderGrant('codex', true)
     const lockPath = path.join(directory, 'config.json.lock')
     fs.writeFileSync(lockPath, '')
-    expect(isQaCliProviderGranted('codex')).toBe(false)
+    expect(isQaCliProviderGranted('codex')).toBe(true)
     expect(() => setQaCliProviderGrant('codex', true)).toThrow(/busy/u)
     fs.rmSync(lockPath)
-    expect(() => setQaCliProviderGrant('codex', true)).not.toThrow()
     expect(fs.existsSync(lockPath)).toBe(false)
     expect(isQaCliProviderGranted('codex')).toBe(true)
     let started = false

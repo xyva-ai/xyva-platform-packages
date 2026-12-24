@@ -559,15 +559,17 @@ describe('trusted command and request lifecycle policy', () => {
     } finally { await fs.rm(temporary, { recursive: true, force: true }) }
   })
 
-  it.skipIf(process.platform !== 'win32')('rejects a PATH-prepended npm .cmd launcher instead of falling back to a shell', async () => {
-    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-cmd-'))
+  it('rejects a trusted-root npm .cmd launcher instead of falling back to a shell', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'xyva-cli-cmd-'))
     try {
-      await fs.writeFile(path.join(temporary, 'codex.cmd'), '@echo off\r\necho unsafe\r\n')
-      const resolver = new TrustedCliCommandResolver({ env: { PATH: temporary }, cwd: process.cwd(), homeDir: os.homedir(), platform: 'win32' })
+      const npmRoot = path.join(home, 'AppData', 'Roaming', 'npm')
+      await fs.mkdir(npmRoot, { recursive: true })
+      await fs.writeFile(path.join(npmRoot, 'codex.cmd'), '@echo off\r\necho unsafe\r\n')
+      const resolver = new TrustedCliCommandResolver({ env: { PATH: npmRoot }, cwd: process.cwd(), homeDir: home, platform: 'win32' })
       const resolution = await resolver.resolve('codex')
       expect(resolution.trusted).toBe(false)
       expect(resolution.executablePath).toBeNull()
-    } finally { await fs.rm(temporary, { recursive: true, force: true }) }
+    } finally { await fs.rm(home, { recursive: true, force: true }) }
   })
 
   it('cancels only the addressed request and cleans up completed leases', async () => {

@@ -457,7 +457,9 @@ export function isQaCliProviderGranted(providerId: unknown): boolean {
   try {
     const config = loadConfig()
     if (hasUnreconciledQaCliRevocation(typedProviderId, config)) return false
-    if (getQaCliRevocationMarkerPaths(typedProviderId).length > 0 || fs.existsSync(`${getConfigPath()}.lock`)) {
+    // The config lock serializes unrelated writes too. Only a provider-specific
+    // revocation marker is evidence that this consent was revoked.
+    if (getQaCliRevocationMarkerPaths(typedProviderId).length > 0) {
       blockedQaCliProviderGrants.add(typedProviderId)
       return false
     }
