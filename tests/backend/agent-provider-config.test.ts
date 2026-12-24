@@ -86,7 +86,7 @@ describe('agent provider configuration', () => {
     expect(isQaCliProviderGranted('codex')).toBe(false)
   })
 
-  it('keeps a failed durable revocation denied until an explicit successful local grant', () => {
+  it('keeps a failed durable revocation denied until an explicit successful local grant', async () => {
     const directory = useIsolatedState()
     setQaCliProviderGrant('codex', true)
     const realRenameSync = fs.renameSync
@@ -95,15 +95,83 @@ describe('agent provider configuration', () => {
       return realRenameSync(source, destination)
     })
 
-    expect(() => setQaCliProviderGrant('codex', false)).toThrow(/injected marker rename failure/u)
+    expect(() => setQaCliProviderGrant('codex', false, 90_000)).toThrow(/injected marker rename failure/u)
     expect(isQaCliProviderGranted('codex')).toBe(false)
     expect(loadConfig().qaCliProviderGrants).toEqual([])
+    const persistedCooldown = loadConfig().qaCliProviderCooldownUntil.codex!
+    expect(persistedCooldown).toBeGreaterThan(Date.now())
+    expect(() => setQaCliProviderGrant('codex', false)).toThrow(/injected marker rename failure/u)
+    expect(loadConfig().qaCliProviderCooldownUntil.codex).toBe(persistedCooldown)
+    expect(() => setQaCliProviderGrant('codex', true)).toThrow(/cooldown is still active/u)
     expect(() => withQaCliProviderGrantAtProcessStart('codex', performance.now() + 1_000, () => 'spawned')).toThrow(/revoked/iu)
 
     vi.restoreAllMocks()
-    expect(() => setQaCliProviderGrant('codex', true)).not.toThrow()
-    expect(isQaCliProviderGranted('codex')).toBe(true)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(Date.now() + 90_001))
+    try {
+      vi.resetModules()
+      const separateCliProcess = await import('../../packages/agent/src/config.js')
+      expect(() => separateCliProcess.setQaCliProviderGrant('codex', true)).not.toThrow()
+      expect(isQaCliProviderGranted('codex')).toBe(true)
+      expect(withQaCliProviderGrantAtProcessStart('codex', performance.now() + 1_000, () => 'spawned')).toBe('spawned')
+    } finally { vi.useRealTimers() }
     expect(fs.readdirSync(directory).some((name) => name.startsWith('config.json.qa-cli-revoked-codex'))).toBe(false)
+  })
+
+  it('keeps an in-process denial when marker creation and config fallback both fail', async () => {
+    const directory = useIsolatedState()
+    setQaCliProviderGrant('codex', true)
+    const configPath = path.join(directory, 'config.json')
+    const realRenameSync = fs.renameSync
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      if (String(destination).includes('config.json.qa-cli-revoked-codex')) throw new Error('injected marker rename failure')
+      return realRenameSync(source, destination)
+    })
+    const realOpenSync = fs.openSync
+    vi.spyOn(fs, 'openSync').mockImplementation((filePath, flags, mode) => {
+      if (filePath === `${configPath}.lock`) throw Object.assign(new Error('busy'), { code: 'EEXIST' })
+      return realOpenSync(filePath, flags, mode)
+    })
+
+    expect(() => setQaCliProviderGrant('codex', false, 90_000)).toThrow(/injected marker rename failure/u)
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+    let started = false
+    expect(() => withQaCliProviderGrantAtProcessStart('codex', performance.now() + 1_000, () => { started = true })).toThrow(/busy/u)
+    expect(started).toBe(false)
+
+    vi.restoreAllMocks()
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+    vi.resetModules()
+    const separateCliProcess = await import('../../packages/agent/src/config.js')
+    separateCliProcess.setQaCliProviderGrant('codex', true)
+    expect(isQaCliProviderGranted('codex')).toBe(true)
+  })
+
+  it('retries the durable config fallback after brief lock contention', () => {
+    const directory = useIsolatedState()
+    const configPath = path.join(directory, 'config.json')
+    setQaCliProviderGrant('codex', true)
+    const realRenameSync = fs.renameSync
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      if (String(destination).includes('config.json.qa-cli-revoked-codex')) throw new Error('injected marker rename failure')
+      return realRenameSync(source, destination)
+    })
+    const realOpenSync = fs.openSync
+    let lockFailures = 0
+    vi.spyOn(fs, 'openSync').mockImplementation((filePath, flags, mode) => {
+      if (filePath === `${configPath}.lock` && lockFailures < 2) {
+        lockFailures += 1
+        throw Object.assign(new Error('busy'), { code: 'EEXIST' })
+      }
+      return realOpenSync(filePath, flags, mode)
+    })
+
+    expect(() => setQaCliProviderGrant('codex', false, 90_000)).toThrow(/injected marker rename failure/u)
+    expect(lockFailures).toBe(2)
+    expect(loadConfig().qaCliProviderGrants).toEqual([])
+    expect(loadConfig().qaCliProviderCooldownUntil.codex).toBeGreaterThan(Date.now())
+    expect(isQaCliProviderGranted('codex')).toBe(false)
+    vi.restoreAllMocks()
   })
 
   it('fails closed without exposing local filesystem errors when grant state cannot be read', () => {

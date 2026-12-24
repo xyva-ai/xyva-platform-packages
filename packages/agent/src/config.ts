@@ -20,6 +20,8 @@ export interface AgentConfig {
   aiDefaultModels: Partial<Record<ProviderIdV1, string>>
   flowProviderGrants: ProviderIdV1[]
   qaCliProviderGrants: CliProviderIdV1[]
+  qaCliProviderGrantRevisions: Partial<Record<CliProviderIdV1, string>>
+  qaCliProviderCooldownUntil: Partial<Record<CliProviderIdV1, number>>
   gitlabToken: string | null
   githubToken: string | null
   youtrackToken: string | null
@@ -32,6 +34,8 @@ type StoredAgentConfig = {
   aiDefaultModels: Partial<Record<ProviderIdV1, string>>
   flowProviderGrants: ProviderIdV1[]
   qaCliProviderGrants: CliProviderIdV1[]
+  qaCliProviderGrantRevisions: Partial<Record<CliProviderIdV1, string>>
+  qaCliProviderCooldownUntil: Partial<Record<CliProviderIdV1, number>>
   gitlabToken: string | null
   githubToken: string | null
   youtrackToken: string | null
@@ -44,6 +48,8 @@ const DEFAULT_AGENT_CONFIG: AgentConfig = {
   aiDefaultModels: {},
   flowProviderGrants: [],
   qaCliProviderGrants: [],
+  qaCliProviderGrantRevisions: {},
+  qaCliProviderCooldownUntil: {},
   gitlabToken: null,
   githubToken: null,
   youtrackToken: null,
@@ -51,7 +57,7 @@ const DEFAULT_AGENT_CONFIG: AgentConfig = {
 }
 
 function defaultAgentConfig(): AgentConfig {
-  return { ...DEFAULT_AGENT_CONFIG, aiApiKeys: {}, aiDefaultModels: {}, flowProviderGrants: [], qaCliProviderGrants: [] }
+  return { ...DEFAULT_AGENT_CONFIG, aiApiKeys: {}, aiDefaultModels: {}, flowProviderGrants: [], qaCliProviderGrants: [], qaCliProviderGrantRevisions: {}, qaCliProviderCooldownUntil: {} }
 }
 
 function getConfigPath() {
@@ -75,6 +81,20 @@ function withConfigWriteLock<T>(write: () => T): T {
   }
 }
 
+function withConfigWriteLockRetry<T>(write: () => T): T {
+  const waitCell = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  let lastError: unknown
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try { return withConfigWriteLock(write) }
+    catch (error) {
+      lastError = error
+      if (!(error instanceof Error) || error.message !== 'Agent configuration is busy; retry the update.' || attempt === 19) throw error
+      Atomics.wait(waitCell, 0, 0, 10)
+    }
+  }
+  throw lastError
+}
+
 function configSecretContext(field: string) {
   return `agent-config:${field}`
 }
@@ -83,7 +103,7 @@ const CLOUD_PROVIDERS = new Set<ProviderIdV1>(['openai', 'claude', 'openrouter']
 const blockedQaCliProviderGrants = new Set<CliProviderIdV1>()
 // A failed marker write cannot be reconciled from disk. Keep the process
 // denied until an explicit, successful local grant write repairs the state.
-const failedQaCliRevocations = new Set<CliProviderIdV1>()
+const failedQaCliRevocations = new Map<CliProviderIdV1, { revision: string | null; known: boolean }>()
 const PROVIDER_ALIASES: Record<string, ProviderIdV1> = {
   openai: 'openai', anthropic: 'claude', claude: 'claude', openrouter: 'openrouter', ollama: 'ollama', lmstudio: 'lmstudio',
 }
@@ -133,6 +153,40 @@ function normalizeProviderGrants(value: unknown): ProviderIdV1[] {
 function normalizeCliProviderGrants(value: unknown): CliProviderIdV1[] {
   if (!Array.isArray(value)) return []
   return CLI_PROVIDER_IDS_V1.filter((providerId) => value.includes(providerId))
+}
+
+function normalizeCliProviderGrantRevisions(value: unknown): Partial<Record<CliProviderIdV1, string>> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: Partial<Record<CliProviderIdV1, string>> = {}
+  for (const providerId of CLI_PROVIDER_IDS_V1) {
+    const revision = (value as Record<string, unknown>)[providerId]
+    if (typeof revision === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(revision)) result[providerId] = revision
+  }
+  return result
+}
+
+function normalizeCliProviderCooldowns(value: unknown): Partial<Record<CliProviderIdV1, number>> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: Partial<Record<CliProviderIdV1, number>> = {}
+  for (const providerId of CLI_PROVIDER_IDS_V1) {
+    const cooldownUntil = (value as Record<string, unknown>)[providerId]
+    if (typeof cooldownUntil === 'number' && Number.isSafeInteger(cooldownUntil) && cooldownUntil > 0) result[providerId] = cooldownUntil
+  }
+  return result
+}
+
+function validCliProviderPolicyMap(value: unknown, isValidValue: (value: unknown) => boolean): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.entries(value as Record<string, unknown>).every(([providerId, policyValue]) =>
+    CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1) && isValidValue(policyValue))
+}
+
+function validateStoredCliProviderPolicy(config: Partial<StoredAgentConfig>): void {
+  if (!validCliProviderPolicyMap(config.qaCliProviderGrantRevisions, (revision) =>
+    typeof revision === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(revision))
+    || !validCliProviderPolicyMap(config.qaCliProviderCooldownUntil, (cooldownUntil) =>
+      typeof cooldownUntil === 'number' && Number.isSafeInteger(cooldownUntil) && cooldownUntil > 0)) throw new Error('invalid')
 }
 
 function isRetiredGeminiProvider(value: unknown): value is string {
@@ -189,6 +243,8 @@ function toStoredConfig(config: AgentConfig): StoredAgentConfig {
     // Older in-memory callers may not yet carry this non-secret opt-in field.
     // Absence must remain default-deny rather than breaking config persistence.
     qaCliProviderGrants: normalizeCliProviderGrants(config.qaCliProviderGrants),
+    qaCliProviderGrantRevisions: normalizeCliProviderGrantRevisions(config.qaCliProviderGrantRevisions),
+    qaCliProviderCooldownUntil: normalizeCliProviderCooldowns(config.qaCliProviderCooldownUntil),
     gitlabToken: config.gitlabToken ? encryptValue(config.gitlabToken, 'gitlab') : null,
     githubToken: config.githubToken ? encryptValue(config.githubToken, 'github') : null,
     youtrackToken: config.youtrackToken ? encryptValue(config.youtrackToken, 'youtrack') : null,
@@ -213,6 +269,8 @@ function fromStoredConfig(config: Partial<StoredAgentConfig> | null | undefined)
     aiDefaultModels: normalizeDefaultModels(config?.aiDefaultModels),
     flowProviderGrants: normalizeProviderGrants(config?.flowProviderGrants),
     qaCliProviderGrants: normalizeCliProviderGrants(config?.qaCliProviderGrants),
+    qaCliProviderGrantRevisions: normalizeCliProviderGrantRevisions(config?.qaCliProviderGrantRevisions),
+    qaCliProviderCooldownUntil: normalizeCliProviderCooldowns(config?.qaCliProviderCooldownUntil),
     gitlabToken: typeof config?.gitlabToken === 'string' ? decryptValue(config.gitlabToken, 'gitlab') : null,
     githubToken: typeof config?.githubToken === 'string' ? decryptValue(config.githubToken, 'github') : null,
     youtrackToken: typeof config?.youtrackToken === 'string' ? decryptValue(config.youtrackToken, 'youtrack') : null,
@@ -232,6 +290,7 @@ export function loadConfig(): AgentConfig {
 
   try {
     const parsed = JSON.parse(raw) as Partial<StoredAgentConfig>
+    validateStoredCliProviderPolicy(parsed)
     let config = fromStoredConfig(parsed)
     const containsLegacySecrets = [
       ...Object.values(parsed.aiApiKeys || {}),
@@ -256,6 +315,7 @@ export function loadConfig(): AgentConfig {
           const value: unknown = JSON.parse(latestRaw)
           if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('invalid')
           latest = value as Partial<StoredAgentConfig>
+            validateStoredCliProviderPolicy(latest)
         }
         const normalized = fromStoredConfig(latest)
         writePrivateFile(configPath, JSON.stringify(toStoredConfig(normalized), null, 2))
@@ -282,6 +342,7 @@ function loadConfigForMutation(): AgentConfig {
       throw new Error('invalid')
     }
     parsed = value as Partial<StoredAgentConfig>
+    validateStoredCliProviderPolicy(parsed)
     if (parsed.aiProvider !== undefined && parsed.aiProvider !== null && !canonicalProviderId(parsed.aiProvider)
       && !isRetiredGeminiProvider(parsed.aiProvider)) throw new Error('invalid')
     if (parsed.port !== undefined && (typeof parsed.port !== 'number' || !Number.isFinite(parsed.port))) throw new Error('invalid')
@@ -325,8 +386,13 @@ function loadConfigForMutation(): AgentConfig {
 
 export function saveConfig(config: AgentConfig): AgentConfig {
   return withConfigWriteLock(() => {
-    const latestCliGrants = loadConfigForMutation().qaCliProviderGrants
-    const merged = { ...config, qaCliProviderGrants: latestCliGrants }
+    const latest = loadConfigForMutation()
+    const merged = {
+      ...config,
+      qaCliProviderGrants: latest.qaCliProviderGrants,
+      qaCliProviderGrantRevisions: latest.qaCliProviderGrantRevisions,
+      qaCliProviderCooldownUntil: latest.qaCliProviderCooldownUntil,
+    }
     writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig(merged), null, 2))
     return fromStoredConfig(toStoredConfig(merged))
   })
@@ -388,19 +454,31 @@ export function isProviderGrantedToFlow(providerId: ProviderIdV1): boolean {
 export function isQaCliProviderGranted(providerId: unknown): boolean {
   if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1)) return false
   const typedProviderId = providerId as CliProviderIdV1
-  if (failedQaCliRevocations.has(typedProviderId)) return false
   try {
+    const config = loadConfig()
+    if (hasUnreconciledQaCliRevocation(typedProviderId, config)) return false
     if (getQaCliRevocationMarkerPaths(typedProviderId).length > 0 || fs.existsSync(`${getConfigPath()}.lock`)) {
       blockedQaCliProviderGrants.add(typedProviderId)
       return false
     }
     blockedQaCliProviderGrants.delete(typedProviderId)
-    const granted = loadConfig().qaCliProviderGrants.includes(typedProviderId)
+    if ((config.qaCliProviderCooldownUntil[typedProviderId] ?? 0) > Date.now()) return false
+    const granted = config.qaCliProviderGrants.includes(typedProviderId)
     return granted && getQaCliRevocationMarkerPaths(typedProviderId).length === 0
   } catch {
     blockedQaCliProviderGrants.add(typedProviderId)
     return false
   }
+}
+
+function hasUnreconciledQaCliRevocation(providerId: CliProviderIdV1, config: AgentConfig): boolean {
+  if (!failedQaCliRevocations.has(providerId)) return false
+  const failure = failedQaCliRevocations.get(providerId)!
+  const currentRevision = config.qaCliProviderGrantRevisions[providerId]
+  if (!failure.known || !config.qaCliProviderGrants.includes(providerId) || !currentRevision || currentRevision === failure.revision) return true
+  failedQaCliRevocations.delete(providerId)
+  blockedQaCliProviderGrants.delete(providerId)
+  return false
 }
 
 function getQaCliRevocationMarkerPath(providerId: CliProviderIdV1): string {
@@ -425,23 +503,24 @@ function persistQaCliRevocationMarker(providerId: CliProviderIdV1, cooldownMs: n
   blockedQaCliProviderGrants.add(providerId)
   const markerPath = `${getQaCliRevocationMarkerPath(providerId)}-${crypto.randomUUID()}`
   const temporaryPath = path.join(path.dirname(markerPath), `.${path.basename(markerPath)}.tmp`)
-  ensurePrivateDirectory(path.dirname(markerPath))
   try {
+    ensurePrivateDirectory(path.dirname(markerPath))
     const blockedUntil = cooldownMs > 0 ? Date.now() + cooldownMs : 0
     fs.writeFileSync(temporaryPath, blockedUntil > 0 ? `revoked ${blockedUntil}\n` : 'revoked\n', { flag: 'wx', mode: 0o600 })
     fs.renameSync(temporaryPath, markerPath)
   } catch (error) {
     try { fs.rmSync(temporaryPath, { force: true }) } catch { /* the deny cache remains authoritative */ }
-    failedQaCliRevocations.add(providerId)
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    throw error
   }
 }
 
 /** Linearize the final grant/deadline check with starting the provider process. */
 export function withQaCliProviderGrantAtProcessStart<T>(providerId: CliProviderIdV1, deadlineMs: number, start: () => T): T {
   return withConfigWriteLock(() => {
-    if (blockedQaCliProviderGrants.has(providerId) || getQaCliRevocationMarkerPaths(providerId).length > 0
-      || !loadConfigForMutation().qaCliProviderGrants.includes(providerId)
+    const current = loadConfigForMutation()
+    if (hasUnreconciledQaCliRevocation(providerId, current) || blockedQaCliProviderGrants.has(providerId)
+      || (current.qaCliProviderCooldownUntil[providerId] ?? 0) > Date.now()
+      || getQaCliRevocationMarkerPaths(providerId).length > 0 || !current.qaCliProviderGrants.includes(providerId)
       || !Number.isFinite(deadlineMs) || deadlineMs <= performance.now()) {
       throw new Error('CLI provider grant was revoked or expired before inference process start')
     }
@@ -453,17 +532,26 @@ export function setQaCliProviderGrant(providerId: unknown, granted: unknown, coo
   if (typeof providerId !== 'string' || !CLI_PROVIDER_IDS_V1.includes(providerId as CliProviderIdV1) || typeof granted !== 'boolean'
     || !Number.isInteger(cooldownMs) || cooldownMs < 0 || cooldownMs > 90_000) throw new Error('Invalid CLI provider grant')
   const typedProviderId = providerId as CliProviderIdV1
+  let failedRevision: string | null = null
+  let failedRevisionKnown = false
   if (!granted) {
     try { persistQaCliRevocationMarker(typedProviderId, cooldownMs) }
     catch (error) {
+      try {
+        failedRevision = loadConfig().qaCliProviderGrantRevisions[typedProviderId] ?? null
+        failedRevisionKnown = true
+      } catch { /* unknown baselines cannot be reconciled automatically */ }
+      failedQaCliRevocations.set(typedProviderId, { revision: failedRevision, known: failedRevisionKnown })
       // If the marker cannot be made durable, still remove the durable grant
       // when the config store is writable. The process latch remains the last
       // fail-closed fallback if both persistence paths fail.
       try {
-        withConfigWriteLock(() => {
+        withConfigWriteLockRetry(() => {
           const current = loadConfigForMutation()
           const grants = current.qaCliProviderGrants.filter((candidate) => candidate !== typedProviderId)
-          writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig({ ...current, qaCliProviderGrants: grants }), null, 2))
+          const cooldowns = { ...current.qaCliProviderCooldownUntil }
+          if (cooldownMs > 0) cooldowns[typedProviderId] = Date.now() + cooldownMs
+          writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig({ ...current, qaCliProviderGrants: grants, qaCliProviderCooldownUntil: cooldowns }), null, 2))
         })
       } catch { /* the process-local denial remains authoritative */ }
       throw error
@@ -480,10 +568,19 @@ export function setQaCliProviderGrant(providerId: unknown, granted: unknown, coo
       } catch { return true }
     })) throw new Error('CLI provider grant cooldown is still active.')
     const current = loadConfigForMutation()
+    if (granted && (current.qaCliProviderCooldownUntil[typedProviderId] ?? 0) > Date.now()) {
+      throw new Error('CLI provider grant cooldown is still active.')
+    }
     const grants = new Set(current.qaCliProviderGrants)
     if (granted) grants.add(typedProviderId)
     else grants.delete(typedProviderId)
-    const merged = { ...current, qaCliProviderGrants: CLI_PROVIDER_IDS_V1.filter((candidate) => grants.has(candidate)) }
+    const revisions = { ...current.qaCliProviderGrantRevisions }
+    const cooldowns = { ...current.qaCliProviderCooldownUntil }
+    if (granted) {
+      revisions[typedProviderId] = crypto.randomUUID()
+      delete cooldowns[typedProviderId]
+    } else if (cooldownMs > 0) cooldowns[typedProviderId] = Date.now() + cooldownMs
+    const merged = { ...current, qaCliProviderGrants: CLI_PROVIDER_IDS_V1.filter((candidate) => grants.has(candidate)), qaCliProviderGrantRevisions: revisions, qaCliProviderCooldownUntil: cooldowns }
     writePrivateFile(getConfigPath(), JSON.stringify(toStoredConfig(merged), null, 2))
     for (const markerPath of markersToClear) fs.rmSync(markerPath, { force: true })
     return granted
