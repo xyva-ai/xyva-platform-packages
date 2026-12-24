@@ -154,8 +154,11 @@ export function isAgyHookPreflightClear(homeDirectory = os.homedir(), workspaceD
     if (workspaceDirectory && hookPathPresentOrUnreadable(path.join(workspaceDirectory, '.agents', 'hooks.json'))) return false
     const pluginRoot = path.join(homeDirectory, '.gemini', 'config', 'plugins')
     let entries: fs.Dirent[]
-    try { entries = fs.readdirSync(pluginRoot, { withFileTypes: true }) }
-    catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
+    try {
+      const pluginRootStat = fs.lstatSync(pluginRoot)
+      if (!pluginRootStat.isDirectory() || pluginRootStat.isSymbolicLink()) return false
+      entries = fs.readdirSync(pluginRoot, { withFileTypes: true })
+    } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
     return entries.every((entry) => !entry.isSymbolicLink() && (!entry.isDirectory() || !hookPathPresentOrUnreadable(path.join(pluginRoot, entry.name, 'hooks.json'))))
   } catch { return false }
 }

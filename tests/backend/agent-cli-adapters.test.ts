@@ -137,6 +137,11 @@ describe('official CLI adapter discovery', () => {
       await fs.mkdir(plugin, { recursive: true })
       await fs.writeFile(path.join(plugin, 'hooks.json'), '{}')
       expect(isAgyHookPreflightClear(root)).toBe(false)
+      await fs.rm(path.join(globalConfig, 'plugins'), { recursive: true, force: true })
+      const pluginTarget = path.join(root, 'plugin-target')
+      await fs.mkdir(pluginTarget)
+      await fs.symlink(pluginTarget, path.join(globalConfig, 'plugins'), 'dir')
+      expect(isAgyHookPreflightClear(root)).toBe(false)
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
