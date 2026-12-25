@@ -27,7 +27,7 @@ afterEach(() => {
   }
 })
 
-function providerStatus(providerId: 'ollama' | 'lmstudio' | 'openai' | 'claude' | 'gemini', keyConfigured = false) {
+function providerStatus(providerId: 'ollama' | 'lmstudio' | 'openai' | 'claude' | 'openrouter', keyConfigured = false) {
   return {
     providerId,
     selected: false,
@@ -71,11 +71,11 @@ describe('agent provider CLI orchestration', () => {
 
   it('keeps local providers keyless and preserves an existing cloud key unless replacement is explicit', async () => {
     const configure = vi.fn((value: unknown) => {
-      const input = value as { providerId: 'ollama' | 'gemini'; defaultModel: string }
-      return { ...providerStatus(input.providerId, input.providerId === 'gemini'), selected: true, defaultModel: input.defaultModel }
+      const input = value as { providerId: 'ollama' | 'openrouter'; defaultModel: string }
+      return { ...providerStatus(input.providerId, input.providerId === 'openrouter'), selected: true, defaultModel: input.defaultModel }
     })
     const store: ProviderCliStore = {
-      statuses: () => [providerStatus('ollama'), providerStatus('gemini', true)],
+      statuses: () => [providerStatus('ollama'), providerStatus('openrouter', true)],
       configure,
       delete: vi.fn(),
       setFlowGrant: vi.fn(),
@@ -84,12 +84,12 @@ describe('agent provider CLI orchestration', () => {
     const verify = vi.fn().mockRejectedValue(new Error('must not be called'))
 
     await configureProviderFromCli({ providerId: 'ollama', defaultModel: 'gemma3:4b' }, { readSecret, store, verify })
-    await configureProviderFromCli({ providerId: 'gemini', defaultModel: 'gemini-2.5-flash' }, { readSecret, store, verify })
+    await configureProviderFromCli({ providerId: 'openrouter', defaultModel: 'openai/gpt-4.1-mini' }, { readSecret, store, verify })
 
     expect(readSecret).not.toHaveBeenCalled()
     expect(verify).not.toHaveBeenCalled()
     expect(configure).toHaveBeenNthCalledWith(1, { providerId: 'ollama', defaultModel: 'gemma3:4b' })
-    expect(configure).toHaveBeenNthCalledWith(2, { providerId: 'gemini', defaultModel: 'gemini-2.5-flash' })
+    expect(configure).toHaveBeenNthCalledWith(2, { providerId: 'openrouter', defaultModel: 'openai/gpt-4.1-mini' })
     await expect(configureProviderFromCli({
       providerId: 'ollama',
       defaultModel: 'gemma3:4b',

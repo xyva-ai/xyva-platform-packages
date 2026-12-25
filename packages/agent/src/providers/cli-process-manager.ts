@@ -54,6 +54,16 @@ export class CliProcessManager {
     return true
   }
 
+  public cancelProvider(providerId: CliProviderId): number {
+    let cancelled = 0
+    for (const active of this.#active.values()) {
+      if (active.providerId !== providerId || active.controller.signal.aborted) continue
+      active.controller.abort()
+      cancelled += 1
+    }
+    return cancelled
+  }
+
   public hasActiveRequests(providerId?: CliProviderId): boolean {
     return providerId ? this.activeFor(providerId) > 0 : this.#active.size > 0
   }

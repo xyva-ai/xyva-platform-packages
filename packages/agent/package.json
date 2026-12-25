@@ -44,7 +44,7 @@
     "express": "5.3.0",
     "open": "10.2.0",
     "playwright": "1.62.0",
-    "ws": "8.21.0"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
@@ -52,7 +52,7 @@
     "@types/ws": "^8.18.1",
     "tsup": "^8.5.0",
     "tsx": "^4.20.6",
-    "node-gyp": "13.1.0"
+    "node-gyp": "13.2.0"
   },
   "scripts": {
     "build": "npm run build --workspace @xyva/contracts && npm run build --workspace @xyva/bridge-types && tsup src/index.ts src/cli.ts --format esm --dts --outDir dist --clean --external playwright --external playwright-core --external chromium-bidi --external @axe-core/playwright --external axe-core --external @xyva/contracts && node scripts/build-windows-secure-store.mjs",

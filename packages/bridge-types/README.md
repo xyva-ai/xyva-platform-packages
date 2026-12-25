@@ -14,7 +14,7 @@ npm install @xyva/bridge-types
 - shared protocol constants such as `BRIDGE_PROTOCOL_VERSION`
 - runner, swarm, recon, config, and license payload types
 - `ProviderBridgeClientV1`, the product-neutral runtime client used by QA Studio
-  and Flow for Ollama, LM Studio, OpenAI, Claude and Gemini
+  and Flow for Ollama, LM Studio, OpenAI, Claude and OpenRouter
 
 ## Provider bridge V1
 

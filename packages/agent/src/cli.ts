@@ -196,7 +196,7 @@ providerCliCommand
 providerCliCommand
   .command('update')
   .description('Show consent-required update guidance; this agent never mutates global CLI installations')
-  .argument('[provider]', 'codex, claude, or gemini')
+  .argument('[provider]', 'codex, claude, or agy')
   .action(async (provider) => {
     if (provider !== undefined && !CLI_PROVIDER_IDS.includes(provider)) throw new Error('Unknown official CLI provider')
     const statuses = await new CliAdapterRegistry().status()
@@ -209,7 +209,7 @@ providerCliCommand
 providerCliCommand
   .command('grant')
   .description('Locally grant or revoke QA Studio access to one isolated official CLI adapter')
-  .argument('<provider>', 'codex, claude, or gemini')
+  .argument('<provider>', 'codex, claude, or agy')
   .requiredOption('--product <product>', 'Product receiving the local grant (qa-studio)')
   .option('--revoke', 'Revoke instead of grant')
   .option('--yes', 'Confirm this local bridge consent change')
@@ -224,7 +224,7 @@ providerCliCommand
 providerCommand
   .command('configure')
   .description('Select a provider and default model; cloud keys are entered through a masked TTY prompt')
-  .argument('<provider>', 'ollama, lmstudio, openai, claude, or gemini')
+  .argument('<provider>', 'ollama, lmstudio, openai, claude, or openrouter')
   .requiredOption('--model <model>', 'Default model identifier')
   .option('--replace-key', 'Replace an existing cloud key through the masked prompt')
   .action(async (provider, options) => {
@@ -241,7 +241,7 @@ providerCommand
 providerCommand
   .command('delete')
   .description('Delete the local model and cloud credential for one provider')
-  .argument('<provider>', 'ollama, lmstudio, openai, claude, or gemini')
+  .argument('<provider>', 'ollama, lmstudio, openai, claude, or openrouter')
   .option('--yes', 'Confirm deletion')
   .action((provider, options) => {
     const status = deleteProviderFromCli(provider, options.yes === true)
@@ -251,7 +251,7 @@ providerCommand
 providerCommand
   .command('grant')
   .description('Explicitly allow Flow to use one configured provider')
-  .argument('<provider>', 'ollama, lmstudio, openai, claude, or gemini')
+  .argument('<provider>', 'ollama, lmstudio, openai, claude, or openrouter')
   .requiredOption('--product <product>', 'Product receiving the provider grant (flow)')
   .option('--yes', 'Confirm the product grant')
   .action((provider, options) => {
@@ -263,7 +263,7 @@ providerCommand
 providerCommand
   .command('revoke')
   .description('Revoke Flow access to one provider without deleting its local configuration')
-  .argument('<provider>', 'ollama, lmstudio, openai, claude, or gemini')
+  .argument('<provider>', 'ollama, lmstudio, openai, claude, or openrouter')
   .requiredOption('--product <product>', 'Product losing the provider grant (flow)')
   .option('--yes', 'Confirm the product revocation')
   .action((provider, options) => {

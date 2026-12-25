@@ -106,6 +106,27 @@ describe('QA license issuer migration', () => {
   const beforeSunset = Date.parse('2027-02-28T23:59:59.000Z')
   const atSunset = Date.parse('2027-03-01T00:00:00.000Z')
 
+  it('accepts the live staging issuer and explicit legacy alias only for the staging key', () => {
+    expect(isExpectedLicenseIssuer(
+      'https://staging.devices.xyva.ai',
+      'https://staging.devices.xyva.ai',
+      'xyva-staging-2026-01',
+      beforeSunset,
+    )).toBe(true)
+    expect(isExpectedLicenseIssuer(
+      'https://staging.devices.xyva.ai',
+      'https://staging.194.164.193.230.sslip.io',
+      'xyva-staging-2026-01',
+      beforeSunset,
+    )).toBe(true)
+    expect(isExpectedLicenseIssuer(
+      'https://staging.devices.xyva.ai',
+      'https://evil.xyva.ai',
+      'xyva-staging-2026-01',
+      beforeSunset,
+    )).toBe(false)
+  })
+
   it('allows only the explicit apex and QA issuer pair before the sunset', () => {
     expect(isExpectedLicenseIssuer(
       'https://xyva.ai',

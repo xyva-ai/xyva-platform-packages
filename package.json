@@ -21,11 +21,14 @@
     "verify:public": "npm run build:public && npm run typecheck:public && npm run test:public"
   },
   "overrides": {
+    "node-gyp": "13.2.0",
+    "ws": "8.23.4",
     "body-parser": "2.4.0",
     "qs": "6.17.1"
   },
   "devDependencies": {
     "@types/node": "20.19.28",
+    "ws": "8.23.4",
     "typescript": "5.9.3"
   }
 }

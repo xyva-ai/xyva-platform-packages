@@ -5,7 +5,7 @@ import {
   ProviderBridgeClientV1,
 } from '../../packages/bridge-types/src/provider-bridge-v1.js'
 
-const providers = ['ollama', 'lmstudio', 'openai', 'claude', 'gemini'] as const
+const providers = ['ollama', 'lmstudio', 'openai', 'claude', 'openrouter'] as const
 
 describe('provider bridge client v1', () => {
   it.each(providers)('uses the same credential-free model and inference methods for %s', async (providerId) => {
@@ -104,7 +104,7 @@ describe('provider bridge client v1', () => {
 
   it.each([
     ['request id', { requestId: 'other-request', providerId: 'openai', modelId: 'gpt-5' }],
-    ['provider id', { requestId: 'inference-1', providerId: 'gemini', modelId: 'gpt-5' }],
+    ['provider id', { requestId: 'inference-1', providerId: 'openrouter', modelId: 'gpt-5' }],
     ['model id', { requestId: 'inference-1', providerId: 'openai', modelId: 'gpt-5-mini' }],
   ] as const)('rejects a structurally valid inference response with a mismatched %s', async (_label, identity) => {
     const client = new ProviderBridgeClientV1({

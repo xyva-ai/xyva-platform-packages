@@ -1,4 +1,4 @@
-export const CLI_PROVIDER_IDS = ['codex', 'claude', 'gemini'] as const
+export const CLI_PROVIDER_IDS = ['codex', 'claude', 'agy'] as const
 export type CliProviderId = (typeof CLI_PROVIDER_IDS)[number]
 
 export type CliAuthenticationStatus = 'not_checked' | 'authenticated' | 'not_authenticated' | 'unavailable'
@@ -38,9 +38,12 @@ export interface CliDiscoveryOptions {
 
 export interface CliInferenceRequest {
   prompt: string
+  modelId?: string
   /** Caller-provided ID permits targeted cancellation; adapters generate one for isolated callers. */
   requestId?: string
   signal?: AbortSignal
+  /** Monotonic deadline issued by Foundation after one-time grant validation. */
+  authorizationDeadlineMs?: number
 }
 
 export interface CliInferenceResult {
@@ -95,5 +98,6 @@ export interface CliProviderAdapter {
   listModels(): Promise<string[]>
   infer(request: CliInferenceRequest): Promise<CliInferenceResult>
   cancel(requestId: string): boolean
+  cancelProvider?(): number
   getVersionStatus(): Promise<CliVersionStatus>
 }

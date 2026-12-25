@@ -5,15 +5,19 @@ import {
   validateProviderCliCapabilitiesRequestV1,
   validateProviderCliInferenceOutcomeV1,
   validateProviderCliInferenceRequestV1,
+  validateProviderCliLoginOutcomeV1,
+  validateProviderCliLoginRequestV1,
   type ProviderCliCancellationOutcomeV1,
   type ProviderCliCancellationRequestV1,
   type ProviderCliCapabilitiesOutcomeV1,
   type ProviderCliCapabilitiesRequestV1,
   type ProviderCliInferenceOutcomeV1,
   type ProviderCliInferenceRequestV1,
+  type ProviderCliLoginOutcomeV1,
+  type ProviderCliLoginRequestV1,
 } from '@xyva/contracts'
 
-export type ProviderCliBridgeMethodV1 = 'providerCliCapabilitiesV1' | 'providerCliInferV1' | 'providerCliCancelV1'
+export type ProviderCliBridgeMethodV1 = 'providerCliCapabilitiesV1' | 'providerCliBeginLoginV1' | 'providerCliInferV1' | 'providerCliCancelV1'
 export interface ProviderCliBridgeCallTransportV1 { call(method: ProviderCliBridgeMethodV1, ...args: unknown[]): Promise<unknown> }
 export class ProviderCliBridgeClientError extends Error { public constructor() { super('Invalid provider CLI bridge response'); this.name = 'ProviderCliBridgeClientError' } }
 
@@ -26,6 +30,13 @@ export class ProviderCliBridgeClientV1 {
     let request: ProviderCliCapabilitiesRequestV1
     try { request = validateProviderCliCapabilitiesRequestV1(requestValue) } catch { throw new ProviderCliBridgeClientError() }
     return this.call('providerCliCapabilitiesV1', request, validateProviderCliCapabilitiesOutcomeV1)
+  }
+  public async beginLogin(requestValue: ProviderCliLoginRequestV1): Promise<ProviderCliLoginOutcomeV1> {
+    let request: ProviderCliLoginRequestV1
+    try { request = validateProviderCliLoginRequestV1(requestValue) } catch { throw new ProviderCliBridgeClientError() }
+    const outcome = await this.call('providerCliBeginLoginV1', request, validateProviderCliLoginOutcomeV1)
+    if (outcome.requestId !== request.requestId || (outcome.status === 'started' && outcome.providerId !== request.providerId)) throw new ProviderCliBridgeClientError()
+    return outcome
   }
   public async infer(requestValue: ProviderCliInferenceRequestV1): Promise<ProviderCliInferenceOutcomeV1> {
     let request: ProviderCliInferenceRequestV1

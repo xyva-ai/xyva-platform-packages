@@ -3,6 +3,13 @@
 Date: 2026-11-05
 Overall result: `XYVA_CLI_TECHNICALLY_COMPLETE_EXTERNAL_GATES_PENDING`
 
+> Historical snapshot only. This report describes the November 5, 2026
+> implementation and is not acceptance evidence for the current release
+> candidate. The current provider IDs are `codex`, `claude`, and `agy` (Google
+> Antigravity CLI). Older Gemini CLI references below are historical; Gemini is
+> no longer an XYVA provider ID. See `XYVA_CLI_COMPLETION_TRACKER.md` for the
+> current scoped status.
+
 ## Delivered
 
 - Provider CLI registry/discovery/version gates for Codex, Claude Code and Gemini.

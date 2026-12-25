@@ -15,12 +15,17 @@ function rootsFor(platform: NodeJS.Platform, homeDir: string, env: NodeJS.Proces
   if (platform === 'win32') {
     return [
       env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), path.join(homeDir, '.local', 'bin'), path.join(homeDir, '.npm-global'), path.join(homeDir, 'AppData', 'Roaming', 'npm'),
+      path.join(homeDir, '.local', 'share', 'claude'),
+      // Windows protects this directory and uses it for app execution aliases such as wt.exe.
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'),
     ].filter((root): root is string => Boolean(root)).map((root) => ({ root, kind: root.includes('npm') ? 'npm-global' : root.includes(homeDir) ? 'user-managed' : 'system' }))
   }
   return [
-    { root: '/usr/bin', kind: 'system' }, { root: '/usr/local', kind: 'system' }, { root: '/opt/homebrew', kind: 'system' }, { root: '/opt', kind: 'system' },
+    { root: '/usr/bin', kind: 'system' }, { root: '/usr/local', kind: 'system' }, { root: '/opt/homebrew', kind: 'system' },
     { root: path.join(homeDir, '.local', 'bin'), kind: 'user-managed' }, { root: path.join(homeDir, '.npm-global'), kind: 'npm-global' },
+    { root: path.join(homeDir, '.local', 'share', 'claude'), kind: 'user-managed' },
     { root: path.join(homeDir, '.volta'), kind: 'user-managed' }, { root: path.join(homeDir, '.fnm'), kind: 'user-managed' }, { root: path.join(homeDir, '.nvm'), kind: 'user-managed' },
+    { root: path.join(homeDir, '.nvm', 'versions'), kind: 'user-managed' },
   ]
 }
 
@@ -46,9 +51,16 @@ export class TrustedCliCommandResolver implements CliCommandResolver {
 
   public async resolve(command: string): Promise<CliCommandResolution> {
     if (!/^[a-z0-9][a-z0-9-]*$/u.test(command)) return this.rejected('Invalid CLI command name.')
-    const roots = rootsFor(this.#platform, this.#homeDir, this.#env).map((entry) => ({ ...entry, root: path.resolve(entry.root) }))
+    const roots = await Promise.all(rootsFor(this.#platform, this.#homeDir, this.#env).map(async (entry) => {
+      const root = path.resolve(entry.root)
+      try { return { ...entry, root: await fs.realpath(root) } }
+      catch { return { ...entry, root } }
+    }))
     const entries = (this.#env.PATH || '').split(path.delimiter).filter((entry) => entry && path.isAbsolute(entry))
-    const names = this.#platform === 'win32' ? [`${command}.exe`, `${command}.cmd`, command] : [command]
+    // Keep Windows resolution limited to directly executable binaries or JS
+    // entrypoints. npm's .cmd shims require cmd.exe, which would reintroduce a
+    // shell boundary into the otherwise shell-free process runner.
+    const names = this.#platform === 'win32' ? [`${command}.exe`, command] : [command]
     let sawUntrusted = false
     for (const entry of entries) {
       for (const name of names) {
@@ -56,7 +68,10 @@ export class TrustedCliCommandResolver implements CliCommandResolver {
         try {
           const canonical = await fs.realpath(candidate)
           if (inside(canonical, this.#cwd)) { sawUntrusted = true; continue }
-          const root = roots.find((trustedRoot) => inside(canonical, trustedRoot.root))
+          const root = roots.find((trustedRoot) => inside(canonical, trustedRoot.root)
+            && (trustedRoot.root.toLowerCase().endsWith(`${path.sep}microsoft${path.sep}windowsapps`)
+              ? this.#platform === 'win32' && command === 'wt' && path.basename(canonical).toLowerCase() === 'wt.exe'
+              : true))
           if (!root || !(await secureFile(canonical, this.#platform))) { sawUntrusted = true; continue }
           return { command, executablePath: canonical, installationKind: canonical.includes(`${path.sep}node_modules${path.sep}`) ? 'npm-global' : root.kind, trusted: true, detail: 'Trusted CLI installation resolved.' }
         } catch { /* candidate does not exist or cannot be canonicalized */ }

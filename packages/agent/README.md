@@ -65,7 +65,7 @@ It only calls the fixed loopback endpoints `http://127.0.0.1:11434` (Ollama) and
 provider endpoints are deliberately not supported by this local-provider path. Provider keys are
 not sent with these requests.
 
-For hosted provider access, the agent supports OpenAI/Codex, Anthropic/Claude and Google/Gemini
+For hosted provider access, the agent supports OpenAI, Anthropic/Claude and OpenRouter API
 through their fixed official HTTPS endpoints. A provider key is required for each request and is
 sent only to that provider's documented authorization header; custom cloud endpoints, proxy URLs,
 redirects and cross-provider credential forwarding are not supported.
@@ -85,7 +85,7 @@ example `lms server start --port 1234 --bind 127.0.0.1`. Models are discovered
 per operating-system account; a model directory owned by another macOS user is
 not automatically part of the current agent's library.
 
-For OpenAI, Claude and Gemini, `provider configure` asks for the API key through a hidden
+For OpenAI, Claude and OpenRouter, `provider configure` asks for the API key through a hidden
 interactive terminal prompt when no key exists or `--replace-key` is supplied. Keys are never
 accepted through a `--key`/`--api-key` option, positional argument, pipe, or provider-specific
 environment variable. A new or replaced key is checked through that provider's fixed model-list
@@ -114,7 +114,7 @@ Flow never receives the Agent license token and the Agent never receives the Flo
 ## Isolated official CLI bridge (test-only)
 
 `ProviderCliBridgeV1` is deliberately separate from `ProviderBridgeV1`: it can
-describe the official Codex, Claude Code, and Gemini CLIs and never accepts API keys,
+describe the official Codex, Claude Code, and Google Antigravity (`agy`) CLIs and never accepts API keys,
 provider endpoints, paths, shell arguments, or environment values from a
 browser. It is default-deny, exposes only `read_only`, and is limited to an
 authenticated QA Studio bridge session. Flow cannot call this surface.
@@ -123,7 +123,7 @@ For an explicitly authorized local test, the operator must make both choices
 on the same machine:
 
 ```bash
-XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE_TEST_MODE=1 \
+XYVA_AGENT_ENABLE_PROVIDER_CLI_BRIDGE=1 \
   npx @xyva/agent provider cli grant claude --product qa-studio --yes
 ```
 
@@ -135,18 +135,43 @@ npx @xyva/agent provider cli grant claude --product qa-studio --revoke --yes
 
 Grants are per provider and intentionally not persisted in the environment.
 The command records
-only the local non-secret QA Studio consent; it never performs login, reads a
-session file, installs or updates a provider CLI, or starts a model request.
-CLI discovery may report installation/authentication readiness but does not
-perform inference. Commercial use, Windows device acceptance, and any provider
-terms review are separate gates.
+only the local non-secret QA Studio consent; it never reads a session file,
+installs or updates a provider CLI, or starts a model request. CLI discovery
+does not start login. An explicit QA Studio user action may open the fixed
+official provider login command in a visible OS terminal; QA Studio receives
+no OAuth codes or credentials. Commercial use, Windows device acceptance, and
+provider terms review are separate gates.
 
 `provider cli status`, `provider cli list`, and `provider cli doctor` are
 read-only. `provider cli update [provider]` reports only approved update
 guidance; it does not install, upgrade, or modify globally managed CLIs.
-Codex and Claude have isolated fake-process execution profiles for the explicit
-test mode. Those profiles receive prompts on stdin, use a disposable work/home
-area, and deliberately cannot reuse a person's file-backed provider session.
-Gemini is discoverable but task execution remains disabled until its no-tool,
-configuration-isolation, session, and provider-compliance gates have direct
-evidence. None of these test profiles authorizes production inference.
+Unit tests inject a fake process runner. Production adapters use the native
+provider authentication profile and a temporary working directory; prompts go
+over stdin and credentials are not copied into QA Studio.
+Codex uses a fixed custom read-only permission profile, isolated temporary
+working directory, and a dedicated private `CODEX_HOME` under the local XYVA
+Agent state directory. XYVA does not copy an existing Codex session into that
+profile; the user signs into it through the visible native login terminal. The
+normal Codex profile remains untouched. This removes its installed plugins
+and MCP configuration from the execution profile. Authentication is configured
+to use a private file in that profile instead of the OS keychain. The
+dedicated profile and login path still require a real end-to-end verification
+before Codex product inference is accepted; native Windows remains a separate
+gate.
+
+AGY version, documented login status, and native login remain available. Model
+listing and selection stay disabled while product inference is fail-closed.
+Product inference is disabled because AGY loads hooks from mutable global,
+workspace, and plugin files; its documented session settings do not disable all
+hook sources. A preflight cannot prevent a profile change racing process
+startup. Re-enable inference only after isolated native authentication and
+startup are verified with synthetic hooks and concurrent profile changes.
+Previously observed local responses do not establish this security boundary.
+On 2026-12-24 the Agent-owned AGY profile reported authenticated with AGY 1.6.4,
+and `agy models` listed Neon and Carbon model IDs. The provider reported 0%
+remaining on its Gemini weekly limit, so no inference was attempted. This local
+status does not enable product inference or dashboard model selection.
+
+Claude Code discovery and status do not imply inference entitlement. Anthropic's
+current setup guide says the free Claude.ai plan does not include Claude Code
+access. XYVA does not start a paid API or fall back to another provider.

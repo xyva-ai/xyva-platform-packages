@@ -21,6 +21,8 @@ const PROVIDER_BRIDGE_V1_METHODS = new Set([
 // OpenAI API credential selected through ProviderBridgeV1.
 const PROVIDER_CLI_BRIDGE_V1_METHODS = new Set([
   'providerCliCapabilitiesV1',
+  'providerCliBeginLoginV1',
+  'providerCliSetGrantV1',
   'providerCliInferV1',
   'providerCliCancelV1',
 ])

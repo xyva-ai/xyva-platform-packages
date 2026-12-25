@@ -7,7 +7,7 @@ Status values are evidence-based as of the current isolated CLI worktree.
 |---|---|---|---|---|---|
 | CLI-01 | Registry, discovery and version matrix | platform-packages | VERIFIED (scoped) | three CLI discovery paths, trusted resolver and version-matrix tests | no provider calls during discovery |
 | CLI-02 | Codex fake-process adapter lifecycle | platform-packages | VERIFIED (scoped) | request IDs, timeout, limits, cancellation-during-discovery and fake-process tests | real inference/commercial use default-deny |
-| CLI-03 | Claude and Gemini task adapters | platform-packages | VERIFIED (synthetic / product-gated) | Claude and Gemini fixed stdin/no-tool fake-process profiles; Gemini plan+sandbox profile and parser tests | Gemini product bridge remains default-deny pending independent sandbox/compliance evidence |
+| CLI-03 | Claude and AGY CLI task adapters | platform-packages | IMPLEMENTED / AGY fail-closed | Claude and AGY fixed-profile fake-process adapters; AGY model parser tests; QA bridge identifies providers as `codex`, `claude`, and `agy` | AGY execution remains default-deny until per-invocation hook isolation is independently demonstrated; retired `gemini` provider ID is rejected |
 | CLI-04 | ProviderCliBridgeV1 | platform-packages | IMPLEMENTED / locally verified | three-provider versioned contracts, per-provider grants, dispatch and cancellation tests | QA capability, persisted grant and local test mode |
 | CLI-05 | CLI lifecycle / updates | platform-packages | IMPLEMENTED / locally verified | signed-manifest validation, SHA-256 verification, consent gate, versioned install, rollback slot and fail-closed lifecycle tests | no provider-specific signed manifest/source is configured; production update remains disabled |
 | CLI-06 | Existing API/local provider regression | platform-packages | VERIFIED (historical) | public verification reports | rerun after integration changes |
@@ -42,6 +42,9 @@ Status values are evidence-based as of the current isolated CLI worktree.
   The commands were `provider cli status --json`, `provider cli doctor`, and
   reporting-only `provider cli update`. No login, inference, installation, or
   update was performed.
+  This is historical Gemini CLI evidence. The current native provider ID is
+  `agy` (Google Antigravity CLI); `gemini` is retired and is not an XYVA CLI
+  provider. Gemini model names returned by AGY do not change that provider ID.
 - Platform Packages draft PR #24 head `d4663f925e9cfc68cf75d90fb2c4a296333dc3da`:
   discovery/auth boundary, Windows parent-swap PowerShell fallback and patched
   runtime dependency baseline. Public verification run `42090975511` completed
