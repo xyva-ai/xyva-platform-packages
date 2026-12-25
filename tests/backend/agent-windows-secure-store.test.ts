@@ -91,6 +91,12 @@ describe.runIf(process.platform === 'win32' && process.arch === 'x64')('Windows 
     expect(fs.existsSync(path.join(state, 'unsafe:stream'))).toBe(false)
   })
 
+  it('rejects native leaf names beyond the Windows component limit', () => {
+    const state = isolatedState()
+    const oversizedLeaf = 'a'.repeat(256)
+    expect(() => writePrivateFile(path.join(state, oversizedLeaf), 'synthetic')).toThrow(/INVALID_INPUT|private/i)
+  })
+
   it('fails closed when an existing private root has an invalid ACL', () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'xyva-agent-windows-root-'))
     temporaryDirectories.push(parent)
