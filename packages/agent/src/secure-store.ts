@@ -277,7 +277,13 @@ export function writePrivateFile(filePath: string, content: string): void {
       addon.createPrivateFile(root, temporaryLeaf, Buffer.from(content, 'utf8'))
       addon.replacePrivateFile(root, temporaryLeaf, leaf)
     } catch (error) {
-      addon.deletePrivateFile(root, temporaryLeaf)
+      try {
+        addon.deletePrivateFile(root, temporaryLeaf)
+      } catch (cleanupError) {
+        if (nativeErrorCode(cleanupError) !== 'XYVA_NOT_FOUND') {
+          throw new AggregateError([error, cleanupError], 'Private file write failed and temporary-file cleanup also failed.', { cause: error })
+        }
+      }
       throw error
     }
     return

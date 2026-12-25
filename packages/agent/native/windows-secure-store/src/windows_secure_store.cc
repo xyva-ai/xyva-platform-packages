@@ -64,7 +64,7 @@ static bool String(napi_env env, napi_value value, std::wstring* output) {
 }
 
 static bool IsLeaf(const std::wstring& leaf) {
-  return !leaf.empty() && leaf != L"." && leaf != L".." && leaf.find_first_of(L"\\/:") == std::wstring::npos;
+  return !leaf.empty() && leaf.size() <= 255 && leaf != L"." && leaf != L".." && leaf.find_first_of(L"\\/:") == std::wstring::npos;
 }
 
 #ifdef XYVA_TEST_BUILD
@@ -127,7 +127,7 @@ static bool HasPrivateAcl(HANDLE handle) {
     if (!GetAce(acl, index, &rawAce)) { valid = false; break; }
     const ACE_HEADER* header = reinterpret_cast<ACE_HEADER*>(rawAce);
     const ACCESS_ALLOWED_ACE* ace = reinterpret_cast<ACCESS_ALLOWED_ACE*>(rawAce);
-    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || ace->Mask != FILE_ALL_ACCESS) { valid = false; break; }
+    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || header->AceFlags != 0 || ace->Mask != FILE_ALL_ACCESS) { valid = false; break; }
     LPWSTR sidString = 0;
     if (!ConvertSidToStringSidW(reinterpret_cast<PSID>(const_cast<DWORD*>(&ace->SidStart)), &sidString)) { valid = false; break; }
     const std::wstring sid(sidString);
